@@ -5,6 +5,15 @@
 
 ## UI/UX 改善の比較
 
+### 条件入力と次の操作への案内
+
+- 再生時間と曲数は、選んだ方だけ入力できます。円の「上限なし」では両方を無効にします。「全ジャンル」ではジャンル選択も無効にし、切り替える前の値は保持します。
+- 再生成後は「2. 曲を編集」に戻り、選ばれた曲を確認してから保存へ進めます。
+- 音楽フォルダが未設定、または曲が未登録の場合は、作成画面から音楽ライブラリへ進むボタンを表示します。管理画面の未設定・保存済み0件にも次の操作へのボタンを置きます。
+- ライブラリの適用中の検索・解析状況・ジャンルを折りたたみの外に表示し、一括解除できます。追加列の表示は保持します。登録0曲ではスキャンを案内します。
+
+AppTestでは入力の有効・無効、切り替え前の値の保持、検索0件からの解除、再生成後のタブと保存済みデータの保持、空状態からの画面遷移を検証します。既存テストの操作順は「指定方法を選んでから入力する」に更新し、曲数・保存内容などの期待値は維持しています。検索0件では案内が空表の下に埋もれないように表を省き、テストも「空表がある」から「0件の表示があり、楽曲の表はない」に変更しています。
+
 ### タブレットの入力・更新操作
 
 - 名前や数値の入力確定後も同じタブ・折りたたみを維持するため、主要な部品に固定キーを設定しました。通知領域と本文も分離しています。
@@ -94,6 +103,10 @@
 
 ![音楽ライブラリ](images/library.png)
 
+検索結果が0件でも、適用中の条件と解除ボタンから一覧に戻れます。
+
+![検索・絞り込みの解除](images/library-filters.png)
+
 ## 精度評価
 
 入力と集計を別タブに分け、評価済み・未評価の件数と選択曲の状態を表示します。
@@ -122,6 +135,7 @@
 |---|---|---|---|
 | ダッシュボード | [画像](images/dashboard-mobile.png) | [画像](images/dashboard-tablet.png) | [画像](images/dashboard.png) |
 | ライブラリ | [画像](images/library-mobile.png) | [画像](images/library-tablet.png) | [画像](images/library.png) |
+| ライブラリ・検索0件 | [画像](images/library-filters-mobile.png) | [画像](images/library-filters-tablet.png) | [画像](images/library-filters.png) |
 | 選曲条件・初期表示範囲 | [画像](images/playlist-mobile.png) | [画像](images/playlist-tablet.png) | [画像](images/playlist-top.png) |
 | 選曲条件・全体 | [画像](images/playlist-conditions-mobile.png) | [画像](images/playlist-conditions-tablet.png) | [画像](images/playlist-conditions.png) |
 | 曲の編集 | [画像](images/playlist-edit-mobile.png) | [画像](images/playlist-edit-tablet.png) | [画像](images/playlist.png) |

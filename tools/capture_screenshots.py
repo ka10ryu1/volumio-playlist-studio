@@ -493,6 +493,8 @@ def capture_pages(page: Page, base_url: str, output_dir: Path, suffix: str) -> N
 
         save_full_page(page, output_dir / f"{name}{suffix}.png")
 
+    open_page(page, base_url, "library")
+    capture_library_filters(page, output_dir / f"library-filters{suffix}.png")
     open_page(page, base_url, "playlist")
     save_full_page(page, output_dir / f"playlist-conditions{suffix}.png")
     save_viewport(page, output_dir / ("playlist-top.png" if not suffix else f"playlist{suffix}.png"))
@@ -539,6 +541,35 @@ def capture_pages(page: Page, base_url: str, output_dir: Path, suffix: str) -> N
         page.get_by_text("高度な音響解析設定", exact=True).click()
         save_full_page(page, output_dir / "settings-advanced.png")
         check_settings_keyboard(page)
+
+
+def capture_library_filters(page: Page, path: Path) -> None:
+    """検索0件の案内を撮り、解除後も追加列の表示設定が残ることを確認する。"""
+    query = page.get_by_label("検索（曲名・アーティスト・アルバム・ジャンル）", exact=True)
+    query.fill("見つからないサンプル曲")
+    query.press("Enter")
+    wait_for_app(page)
+    page.get_by_text("絞り込み・表示項目", exact=True).click()
+    detailed = page.get_by_label("アルバム・タグ・ムードも一覧に表示", exact=True)
+    # 標準チェックボックスの内部 input ではなく、利用者に見えているラベルを押す。
+    page.get_by_text("アルバム・タグ・ムードも一覧に表示", exact=True).click()
+    wait_for_app(page)
+    expect(detailed).to_be_checked()
+    page.get_by_label("解析状況", exact=True).click()
+    page.get_by_role("option", name="未解析", exact=True).click()
+    wait_for_app(page)
+    page.get_by_text("絞り込み・表示項目", exact=True).click()
+    expect(page.get_by_text("絞り込み中:", exact=False)).to_contain_text("未解析")
+    expect(page.get_by_text("条件に合う曲がありません。", exact=False)).to_be_visible()
+    save_full_page(page, path)
+
+    page.get_by_role("button", name="検索・絞り込みを解除", exact=True).click()
+    wait_for_app(page)
+    expect(query).to_have_value("")
+    expect(page.get_by_text("60 / 60 曲を表示", exact=True)).to_be_visible()
+    expect(page.get_by_text("絞り込み中:", exact=False)).not_to_be_visible()
+    page.get_by_text("絞り込み・表示項目", exact=True).click()
+    expect(detailed).to_be_checked()
 
 
 def check_dashboard_viewport(page: Page) -> None:
