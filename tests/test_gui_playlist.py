@@ -99,9 +99,95 @@ def test_save_button_below_track_list_opens_save_tab(demo: sqlite3.Connection) -
     assert any("を保存しました" in s.value for s in at.success)
 
 
+def test_regenerating_from_save_returns_to_tracks_without_changing_saved_playlist(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    at.selectbox(key="pl_mood").set_value(Mood.OMAKASE).run()
+    at.radio(key="pl_length").set_value("曲数").run()
+    at.number_input(key="pl_count").set_value(5).run()
+    click(at, "プレイリストを生成")
+    click(at, "保存する")
+    click(at, "プレイリストを保存")
+    [saved_before] = list_playlists(demo)
+
+    at.number_input(key="pl_count").set_value(3).run()
+    assert at.session_state["playlist-tabs"] == "3. 保存"
+    assert len(draft_rows(at)) == 5
+    click(at, "プレイリストを生成")
+
+    assert at.session_state["playlist-tabs"] == "2. 曲を編集"
+    assert len(draft_rows(at)) == 3
+    assert any("未保存" in caption.value for caption in at.caption)
+    assert list_playlists(demo) == [saved_before]
+
+
+@pytest.mark.parametrize("method", list(CreationMethod))
+def test_only_selected_length_is_enabled_and_values_survive_switching(
+    demo: sqlite3.Connection, method: CreationMethod
+) -> None:
+    at = run_view("playlist_page")
+    at.radio(key="pl_method").set_value(method).run()
+    length_key = "pl_cap" if method == CreationMethod.CIRCLE else "pl_length"
+    if method == CreationMethod.CIRCLE:
+        assert at.slider(key="pl_duration").disabled
+        assert at.number_input(key="pl_count").disabled
+
+    at.radio(key=length_key).set_value("再生時間").run()
+    assert not at.slider(key="pl_duration").disabled
+    assert at.number_input(key="pl_count").disabled
+    at.slider(key="pl_duration").set_value(90).run()
+
+    at.radio(key=length_key).set_value("曲数").run()
+    assert at.slider(key="pl_duration").disabled
+    assert not at.number_input(key="pl_count").disabled
+    at.number_input(key="pl_count").set_value(7).run()
+    assert at.slider(key="pl_duration").value == 90
+
+    at.radio(key=length_key).set_value("再生時間").run()
+    assert at.slider(key="pl_duration").value == 90
+    assert at.number_input(key="pl_count").value == 7
+    if method == CreationMethod.CIRCLE:
+        at.radio(key=length_key).set_value("なし").run()
+        assert at.slider(key="pl_duration").disabled
+        assert at.number_input(key="pl_count").disabled
+        assert at.slider(key="pl_duration").value == 90
+        assert at.number_input(key="pl_count").value == 7
+
+
+def test_genre_selection_is_enabled_only_when_used_and_keeps_previous_choice(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    assert at.multiselect(key="pl_genres").disabled
+    at.radio(key="pl_genre_mode").set_value(GenreMode.ONLY).run()
+    assert not at.multiselect(key="pl_genres").disabled
+    at.multiselect(key="pl_genres").set_value([Genre.ROCK]).run()
+
+    at.radio(key="pl_genre_mode").set_value(GenreMode.ALL).run()
+    assert at.multiselect(key="pl_genres").disabled
+    assert at.multiselect(key="pl_genres").value == [Genre.ROCK]
+
+    at.radio(key="pl_genre_mode").set_value(GenreMode.MIX).run()
+    assert not at.multiselect(key="pl_genres").disabled
+    assert at.multiselect(key="pl_genres").value == [Genre.ROCK]
+
+
+def test_empty_library_does_not_hide_existing_draft(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    click(at, "プレイリストを生成")
+    before = draft_titles(at)
+    at.text_input(key="pl_name").input("編集中のプレイリスト").run()
+    with transaction(demo):
+        settings_store.set_value(demo, settings_store.MUSIC_ROOT_KEY, "sample://empty")
+
+    at.run()
+    assert not at.exception
+    assert draft_titles(at) == before
+    assert at.text_input(key="pl_name").value == "編集中のプレイリスト"
+    click(at, "プレイリストを保存")
+    assert [playlist.name for playlist in list_playlists(demo)] == ["編集中のプレイリスト"]
+
+
 def test_playlist_shortfall_offers_relaxation(demo: sqlite3.Connection) -> None:
     at = run_view("playlist_page")
-    next(r for r in at.radio if r.label == "ジャンル").set_value(GenreMode.ONLY)
+    next(r for r in at.radio if r.label == "ジャンル").set_value(GenreMode.ONLY).run()
     at.multiselect[0].select(Genre.CLASSICAL)
     next(s for s in at.slider if s.label == "再生時間（分）").set_value(180)
     click(at, "プレイリストを生成")
@@ -138,7 +224,7 @@ def test_playlist_requires_genres_when_filtering(demo: sqlite3.Connection) -> No
 def test_playlist_conditions_survive_editing_and_save(demo: sqlite3.Connection) -> None:
     at = run_view("playlist_page")
     at.selectbox(key="pl_mood").set_value(Mood.OMAKASE)
-    at.radio(key="pl_length").set_value("曲数")
+    at.radio(key="pl_length").set_value("曲数").run()
     at.number_input(key="pl_count").set_value(5)
     at.number_input(key="pl_seed").set_value(42)
     at.slider(key="pl_novelty").set_value(0.7)
@@ -172,7 +258,7 @@ def test_playlist_conditions_survive_editing_and_save(demo: sqlite3.Connection) 
 
 def test_playlist_empty_draft_can_be_restored(demo: sqlite3.Connection) -> None:
     at = run_view("playlist_page")
-    at.radio(key="pl_length").set_value("曲数")
+    at.radio(key="pl_length").set_value("曲数").run()
     at.number_input(key="pl_count").set_value(1)
     click(at, "プレイリストを生成")
     assert next(b for b in at.button if b.label == "上へ").disabled

@@ -108,14 +108,18 @@ def _matches(track: Track, query: str) -> bool:
 
 def _track_table(ctx: PageContext, tracks: list[Track]) -> None:
     st.subheader(f"楽曲一覧（{len(tracks)} 曲）")
-    query = st.text_input("検索（曲名・アーティスト・アルバム・ジャンル）").strip().casefold()
-    shown = [t for t in tracks if _matches(t, query)] if query else tracks
+    if not tracks:
+        st.info("登録されている曲がありません。「スキャン（追加・更新を反映）」で音楽フォルダの曲を登録してください。")
+        return
+
+    query = st.text_input("検索（曲名・アーティスト・アルバム・ジャンル）", key="library-query").strip()
+    shown = [t for t in tracks if _matches(t, query.casefold())] if query else tracks
 
     classifications = effective_classifications(ctx.conn, ctx.classification_source)
     library_root = ctx.library_root or ""
     pending = {t.id for t in analysis_store.tracks_needing_analysis(ctx.conn, library_root, ANALYSIS_VERSION)}
     failed = analysis_store.failed_track_ids(ctx.conn, library_root, ANALYSIS_VERSION)
-    with st.expander("絞り込み・表示項目"):
+    with st.expander("絞り込み・表示項目", key="library-filters"):
         with st.popover("解析状況・ジャンルの見方", icon=":material/info:"):
             st.write(
                 "スキャンは曲の情報を登録し、解析は音声からテンポなどを調べます。"
@@ -125,14 +129,21 @@ def _track_table(ctx: PageContext, tracks: list[Track]) -> None:
 
         # 選択欄は一覧から選ぶだけなので文字入力を受け付けず、スマートフォンでキーボードを出さない。
         # 曲名などでの絞り込みは上の検索欄で行う
-        state = st.selectbox("解析状況", ["すべて", "解析済み", "未解析", "解析失敗", "未対応形式"], filter_mode=None)
+        state = st.selectbox(
+            "解析状況",
+            ["すべて", "解析済み", "未解析", "解析失敗", "未対応形式"],
+            key="library-analysis-state",
+            filter_mode=None,
+        )
         genre = st.selectbox(
             "判定ジャンルで絞り込み",
             ["すべて", *sorted({genre_label(c.genre) for c in classifications.values()}), "未分類"],
+            key="library-genre",
             filter_mode=None,
         )
-        detailed = st.checkbox("アルバム・タグ・ムードも一覧に表示")
+        detailed = st.checkbox("アルバム・タグ・ムードも一覧に表示", key="library-detailed")
 
+    _filter_summary(query, state, genre)
     shown = [
         t
         for t in shown
@@ -143,6 +154,10 @@ def _track_table(ctx: PageContext, tracks: list[Track]) -> None:
         )
     ]
     st.caption(f"{len(shown)} / {len(tracks)} 曲を表示")
+    if not shown:
+        st.info("条件に合う曲がありません。検索語や絞り込みを変更するか、「検索・絞り込みを解除」で一覧に戻れます。")
+        return
+
     rows = []
     for track in shown:
         c = classifications.get(track.id)
@@ -164,10 +179,6 @@ def _track_table(ctx: PageContext, tracks: list[Track]) -> None:
         },
     )
 
-    if not shown:
-        st.info("条件に合う曲がありません。検索語や絞り込みを変更してください。")
-        return
-
     # 解析で曲の情報が更新されても、同じ ID の曲を選び続ける。
     tracks_by_id = {track.id: track for track in shown}
     selected_id = st.selectbox(
@@ -179,6 +190,30 @@ def _track_table(ctx: PageContext, tracks: list[Track]) -> None:
     )
     if selected_id is not None:
         _track_detail(ctx, tracks_by_id[selected_id])
+
+
+def _filter_summary(query: str, state: str, genre: str) -> None:
+    """折りたたみの外で適用中の条件を示し、表示項目を保ったまま解除できるようにする。"""
+    active = []
+    if query:
+        active.append(f"検索「{query}」")
+
+    if state != "すべて":
+        active.append(f"解析状況「{state}」")
+
+    if genre != "すべて":
+        active.append(f"判定ジャンル「{genre}」")
+
+    if active:
+        st.caption(f"絞り込み中: {'・'.join(active)}")
+        st.button("検索・絞り込みを解除", on_click=_clear_filters)
+
+
+def _clear_filters() -> None:
+    """一覧の検索条件だけを初期状態に戻す。"""
+    st.session_state["library-query"] = ""
+    st.session_state["library-analysis-state"] = "すべて"
+    st.session_state["library-genre"] = "すべて"
 
 
 def _analysis_state(track: Track, pending: set[int], failed: set[int]) -> str:

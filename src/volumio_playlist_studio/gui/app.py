@@ -64,12 +64,25 @@ def main() -> None:
             ),
             st.Page(lambda: library.render(ctx), title="音楽ライブラリ", icon="🎼", url_path="library"),
             st.Page(
-                lambda: playlist_page.render(ctx, on_manage=lambda: st.switch_page(pages[3])),
+                lambda: playlist_page.render(
+                    ctx,
+                    on_manage=lambda: st.switch_page(pages[3]),
+                    on_library=lambda: st.switch_page(pages[1]),
+                ),
                 title="プレイリスト作成",
                 icon="🎧",
                 url_path="playlist",
             ),
-            st.Page(lambda: manage_page.render(ctx), title="プレイリスト管理", icon="🗂️", url_path="manage"),
+            st.Page(
+                lambda: manage_page.render(
+                    ctx,
+                    on_library=lambda: st.switch_page(pages[1]),
+                    on_playlist=lambda: open_playlist(None),
+                ),
+                title="プレイリスト管理",
+                icon="🗂️",
+                url_path="manage",
+            ),
             st.Page(lambda: evaluation_page.render(ctx), title="精度評価", icon="✅", url_path="evaluation"),
             st.Page(lambda: settings_page.render(ctx), title="設定", icon="⚙️", url_path="settings"),
             st.Page(

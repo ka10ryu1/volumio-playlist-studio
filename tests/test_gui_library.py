@@ -54,7 +54,8 @@ def test_library_search_no_matches_and_clear(demo: sqlite3.Connection) -> None:
     next(t for t in at.text_input if t.label.startswith("検索（")).input("該当しない検索語").run()
 
     assert not at.exception
-    assert len(at.dataframe[0].value) == 0
+    assert any(c.value == "0 / 60 曲を表示" for c in at.caption)
+    assert not any("曲名" in frame.proto.column_order for frame in at.dataframe)
     assert any("条件に合う曲がありません" in message.value for message in at.info)
     assert not any(s.label == "詳細を表示する曲" for s in at.selectbox)
 
@@ -64,6 +65,84 @@ def test_library_search_no_matches_and_clear(demo: sqlite3.Connection) -> None:
     assert len(at.dataframe[0].value) == 60
     assert not any("条件に合う曲がありません" in message.value for message in at.info)
     assert any(s.label == "詳細を表示する曲" for s in at.selectbox)
+
+
+def test_library_without_tracks_guides_to_scan(app_db: sqlite3.Connection, tmp_path: Path) -> None:
+    folder = tmp_path / "Music"
+    folder.mkdir()
+    with transaction(app_db):
+        settings_store.set_value(app_db, settings_store.MUSIC_ROOT_KEY, folder.as_posix())
+
+    at = run_view("library")
+
+    assert any(
+        "登録されている曲がありません" in message.value and "スキャン（追加・更新を反映）" in message.value
+        for message in at.info
+    )
+    assert not any("条件に合う曲がありません" in message.value for message in at.info)
+    assert not any(t.label.startswith("検索（") for t in at.text_input)
+    assert not next(b for b in at.button if b.label == "スキャン（追加・更新を反映）").disabled
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "summary"),
+    [
+        ("query", "  PiAnO  ", "検索「PiAnO」"),
+        ("analysis-state", "未解析", "解析状況「未解析」"),
+        ("genre", "ジャズ", "判定ジャンル「ジャズ」"),
+    ],
+)
+def test_library_can_clear_each_filter(demo: sqlite3.Connection, field: str, value: str, summary: str) -> None:
+    at = run_view("library")
+    assert not any(b.label == "検索・絞り込みを解除" for b in at.button)
+
+    if field == "query":
+        at.text_input(key="library-query").input(value).run()
+    else:
+        at.selectbox(key=f"library-{field}").select(value).run()
+
+    assert not at.exception
+    assert any(c.value == f"絞り込み中: {summary}" for c in at.caption)
+
+    click(at, "検索・絞り込みを解除")
+
+    assert len(at.dataframe[0].value) == 60
+    assert at.text_input(key="library-query").value == ""
+    assert at.selectbox(key="library-analysis-state").value == "すべて"
+    assert at.selectbox(key="library-genre").value == "すべて"
+    assert not any(c.value.startswith("絞り込み中:") for c in at.caption)
+    assert not any(b.label == "検索・絞り込みを解除" for b in at.button)
+
+
+def test_library_clears_combined_filters_without_changing_display_columns(demo: sqlite3.Connection) -> None:
+    at = run_view("library")
+    at.checkbox(key="library-detailed").check().run()
+    at.text_input(key="library-query").input("該当しない検索語").run()
+    at.selectbox(key="library-analysis-state").select("未解析").run()
+    at.selectbox(key="library-genre").select("ジャズ").run()
+
+    assert any(
+        c.value == "絞り込み中: 検索「該当しない検索語」・解析状況「未解析」・判定ジャンル「ジャズ」"
+        for c in at.caption
+    )
+    assert any(c.value == "0 / 60 曲を表示" for c in at.caption)
+    assert not any("曲名" in frame.proto.column_order for frame in at.dataframe)
+
+    click(at, "検索・絞り込みを解除")
+
+    assert len(at.dataframe[0].value) == 60
+    assert at.checkbox(key="library-detailed").value is True
+    assert list(at.dataframe[0].proto.column_order) == [
+        "曲名",
+        "アーティスト",
+        "時間",
+        "解析",
+        "判定ジャンル",
+        "アルバム",
+        "ジャンル（タグ）",
+        "ムード",
+    ]
+    assert not any("条件に合う曲がありません" in message.value for message in at.info)
 
 
 def test_library_view_scans_and_analyzes_real_folder(app_db: sqlite3.Connection, tmp_path: Path) -> None:

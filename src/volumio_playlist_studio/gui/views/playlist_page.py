@@ -66,6 +66,7 @@ _SEED_KEY = "pl_seed"
 # 編集中の曲を選んだときの分類結果の種類。生成後に設定を変えても、保存・除外の記録には生成時の種類を残す
 _SOURCE_KEY = "pl_source"
 _TABS_KEY = "playlist-tabs"
+_OPEN_EDIT_KEY = "pl_open_edit"
 _EDIT_TAB = "2. 曲を編集"
 _SAVE_TAB = "3. 保存"
 # 円の中心の選択肢のうち、自由記述の雰囲気を表す値の接頭辞（既存の雰囲気は Mood の値そのもの）
@@ -170,16 +171,37 @@ def _apply_genre(genre: Genre) -> None:
     st.session_state[_GENRE_APPLIED_KEY] = True
 
 
-def render(ctx: PageContext, *, on_manage: Callable[[], None] | None = None) -> None:
+def render(
+    ctx: PageContext,
+    *,
+    on_manage: Callable[[], None] | None = None,
+    on_library: Callable[[], None] | None = None,
+) -> None:
     """プレイリスト作成画面を表示する。
 
     Args:
         ctx: 画面の共通情報。
         on_manage: プレイリスト管理画面へ移動する処理。1 画面だけを表示するテストでは None。
+        on_library: 音楽ライブラリ画面へ移動する処理。1 画面だけを表示するテストでは None。
     """
     page_title("プレイリスト作成")
-    if ctx.library_root is None:
-        st.info("音楽フォルダが未設定です。音楽ライブラリ画面で指定するか、サンプルデータで試してください。")
+    candidates = (
+        [] if ctx.library_root is None else load_candidates(ctx.conn, ctx.library_root, ctx.classification_source)
+    )
+    # ライブラリが空でも、既に編集中の曲がある場合はその内容を確認・保存できるようにする。
+    if ctx.library_root is None or (not candidates and _RESULT_KEY not in st.session_state):
+        st.info(
+            "音楽フォルダが未設定です。音楽ライブラリ画面で指定するか、サンプルデータで試してください。"
+            if ctx.library_root is None
+            else "曲がまだ登録されていません。音楽ライブラリ画面でスキャンすると、プレイリストを作成できます。"
+        )
+        st.button(
+            "音楽ライブラリを開く",
+            type="primary",
+            on_click=on_library,
+            disabled=on_library is None,
+            width="stretch",
+        )
         return
 
     # Streamlit はページ切り替えの前に入力部品を破棄するため、再表示時だけ値を戻す。
@@ -188,7 +210,6 @@ def render(ctx: PageContext, *, on_manage: Callable[[], None] | None = None) -> 
 
     genre_applied = _genre_suggestion()
     defaults = PlaylistDefaults()
-    candidates = load_candidates(ctx.conn, ctx.library_root, ctx.classification_source)
     custom_moods = list_custom_moods(ctx.conn)
     st.caption("1 条件を選ぶ → 2 曲を編集 → 3 保存（一覧・削除・Volumio への登録はプレイリスト管理画面）")
     with st.expander("1. 選曲の条件", expanded=genre_applied or _RESULT_KEY not in st.session_state):
@@ -206,6 +227,10 @@ def render(ctx: PageContext, *, on_manage: Callable[[], None] | None = None) -> 
 
     result: Result | None = st.session_state.get(_RESULT_KEY)
     if result is not None:
+        # 条件の緩和はタブの描画中にも行うため、次の再実行でタブを作る前に切り替える。
+        if st.session_state.pop(_OPEN_EDIT_KEY, False):
+            st.session_state[_TABS_KEY] = _EDIT_TAB
+
         # 曲一覧の下の「保存する」から保存タブへ切り替えられるよう、選択中のタブを状態として持つ
         edit_tab, save_tab = st.tabs([_EDIT_TAB, _SAVE_TAB], key=_TABS_KEY, on_change="rerun")
         with edit_tab:
@@ -263,9 +288,9 @@ def _conditions_panel(
 
 def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext) -> PlaylistRequest | None:
     mood = st.selectbox("雰囲気", PLAYLIST_MOODS, format_func=MOOD_LABELS.__getitem__, key=_MOOD_KEY, filter_mode=None)
-    by_count = st.radio("長さの指定", ["再生時間", "曲数"], horizontal=True, key="pl_length") == "曲数"
-    duration, count = _length_inputs(defaults)
-    st.caption("「長さの指定」で選んだ方の値を使います。")
+    length = st.radio("長さの指定", [_CAP_DURATION, _CAP_COUNT], horizontal=True, key="pl_length")
+    duration, count = _length_inputs(defaults, mode=length)
+    by_count = length == _CAP_COUNT
     options = _detail_options(defaults, ctx, ranking="適合度順", preference_note=None)
     if not _generate_button():
         return None
@@ -335,7 +360,7 @@ def _circle_conditions(
     # 上限などの入力を読んでから、選ばれる曲を描く
     map_area = st.container()
     cap = st.radio("上限", [_CAP_NONE, _CAP_DURATION, _CAP_COUNT], horizontal=True, key="pl_cap")
-    duration, count = _length_inputs(defaults)
+    duration, count = _length_inputs(defaults, mode=cap)
     st.caption("上限を付けると、円の中の曲から中心に近い順に、上限を超えない範囲で選びます。")
     options = _detail_options(
         defaults,
@@ -413,9 +438,9 @@ def _artist_conditions(
         key=_ARTIST_MOOD_KEY,
         filter_mode=None,
     )
-    by_count = st.radio("長さの指定", ["再生時間", "曲数"], horizontal=True, key="pl_length") == "曲数"
-    duration, count = _length_inputs(defaults)
-    st.caption("「長さの指定」で選んだ方の値を使います。")
+    length = st.radio("長さの指定", [_CAP_DURATION, _CAP_COUNT], horizontal=True, key="pl_length")
+    duration, count = _length_inputs(defaults, mode=length)
+    by_count = length == _CAP_COUNT
     options = _detail_options(defaults, ctx, ranking="適合度順", preference_note=None)
     if not _generate_button():
         return None
@@ -458,8 +483,8 @@ def _center_label(mood: Mood | CustomMood) -> str:
     return mood.name if isinstance(mood, CustomMood) else MOOD_LABELS[mood]
 
 
-def _length_inputs(defaults: PlaylistDefaults) -> tuple[int, int]:
-    """再生時間（分）と曲数の入力欄。どちらを使うかは呼び出し元が決める。"""
+def _length_inputs(defaults: PlaylistDefaults, *, mode: str | None) -> tuple[int, int]:
+    """選んだ長さの入力欄だけを有効にし、切り替える前の値も保持する。"""
     with st.container(horizontal=True):
         duration = st.slider(
             "再生時間（分）",
@@ -467,6 +492,7 @@ def _length_inputs(defaults: PlaylistDefaults) -> tuple[int, int]:
             defaults.max_duration_min,
             step=5,
             key="pl_duration",
+            disabled=mode != _CAP_DURATION,
         )
         count = st.number_input(
             "曲数",
@@ -474,7 +500,15 @@ def _length_inputs(defaults: PlaylistDefaults) -> tuple[int, int]:
             max_value=defaults.max_track_count,
             key="pl_count",
             width=140,
+            disabled=mode != _CAP_COUNT,
         )
+
+    if mode == _CAP_NONE:
+        st.caption("上限なしでは、再生時間・曲数の値は使いません。")
+    elif mode == _CAP_COUNT:
+        st.caption("曲数で選曲します。再生時間の値は使いません。")
+    else:
+        st.caption("再生時間で選曲します。曲数の値は使いません。")
 
     return int(duration), int(count)
 
@@ -515,6 +549,7 @@ def _detail_options(
             key="pl_genres",
             # 一覧から選ぶだけなので文字入力を受け付けず、スマートフォンでキーボードを出さない
             filter_mode=None,
+            disabled=genre_mode == GenreMode.ALL,
         )
         children_mode = st.radio(
             "子供向けの曲",
@@ -608,6 +643,7 @@ def _generate(
     st.session_state[_DRAFT_KEY] = list(result.tracks)
     st.session_state.pop(_SAVED_KEY, None)
     st.session_state[_SOURCE_KEY] = source
+    st.session_state[_OPEN_EDIT_KEY] = True
     close_player()
     st.session_state["pl_name"] = f"{_playlist_title(request)} {datetime.now():%Y-%m-%d %H:%M}"
 
