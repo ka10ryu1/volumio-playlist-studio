@@ -283,6 +283,7 @@ def test_playlist_round_trip_keeps_unsaved_inputs_and_draft(demo: sqlite3.Connec
     before = draft_titles(at)
     at.text_input(key="pl_name").input("戻って編集する名前").run()
     at.selectbox(key="pl_mood").set_value(Mood.FOCUS).run()
+    at.radio(key="pl_length").set_value("曲数").run()
     at.number_input(key="pl_count").set_value(7).run()
     at.number_input(key="pl_seed").set_value(2024).run()
     navigate(at, "settings")

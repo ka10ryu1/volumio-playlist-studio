@@ -138,6 +138,7 @@ def test_genre_shortcut_preserves_draft_and_other_conditions(demo: sqlite3.Conne
     before = draft_titles(at)
     at.text_input(key="pl_name").input("編集中のリスト").run()
     at.selectbox(key="pl_mood").set_value(Mood.FOCUS).run()
+    at.radio(key="pl_length").set_value("曲数").run()
     at.number_input(key="pl_count").set_value(7).run()
     at.number_input(key="pl_seed").set_value(2024).run()
     at.radio(key="pl_genre_mode").set_value(GenreMode.MIX).run()

@@ -5,6 +5,7 @@
 """
 
 import logging
+from collections.abc import Callable
 
 import streamlit as st
 
@@ -43,22 +44,28 @@ def select_playlist(playlist_id: int | None) -> None:
         st.session_state[_OPEN_PLAYLIST_KEY] = playlist_id
 
 
-def render(ctx: PageContext) -> None:
+def render(
+    ctx: PageContext,
+    *,
+    on_library: Callable[[], None] | None = None,
+    on_playlist: Callable[[], None] | None = None,
+) -> None:
     """プレイリスト管理画面を表示する。"""
     page_title("プレイリスト管理")
     if ctx.library_root is None:
         st.info("音楽フォルダが未設定です。音楽ライブラリ画面で指定するか、サンプルデータで試してください。")
+        st.button("音楽ライブラリを開く", type="primary", on_click=on_library, disabled=on_library is None)
         return
 
     playlists_tab, moods_tab = st.tabs(["プレイリスト", "雰囲気"], key="manage-tabs")
     with playlists_tab:
-        _playlists(ctx)
+        _playlists(ctx, on_playlist)
 
     with moods_tab:
         custom_mood_panel.render(ctx, list_custom_moods(ctx.conn))
 
 
-def _playlists(ctx: PageContext) -> None:
+def _playlists(ctx: PageContext, on_playlist: Callable[[], None] | None) -> None:
     deleted_names: list[str] | None = st.session_state.pop(_DELETED_NAMES_KEY, None)
     if deleted_names:
         st.success(f"{''.join(f'「{name}」' for name in deleted_names)}を削除しました。")
@@ -69,6 +76,7 @@ def _playlists(ctx: PageContext) -> None:
 
     if not playlists:
         st.caption("保存したプレイリストがありません。プレイリスト作成画面で作成・保存できます。")
+        st.button("プレイリストを作成", type="primary", on_click=on_playlist, disabled=on_playlist is None)
         return
 
     reset_selection_if_changed(_TABLE_KEY, _LISTED_IDS_KEY, [p.id for p in playlists])
