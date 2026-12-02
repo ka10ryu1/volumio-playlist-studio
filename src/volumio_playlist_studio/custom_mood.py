@@ -37,7 +37,10 @@ _MOOD_INSTRUCTIONS: dict[Attribute, str] = {
         "How much the described mood or scene calls for background music suitable for concentrating on work or study: "
         "unobtrusive, steady and without sudden changes"
     ),
-    Attribute.PARTY: "How much the described mood or scene calls for music suitable for a party or a workout",
+    Attribute.PARTY: (
+        "How much the described mood or scene calls for music to dance to at a party "
+        "or to keep up the pace during a workout"
+    ),
     Attribute.NIGHT_BGM: (
         "How much the described mood or scene calls for calm background music for a quiet night at home"
     ),

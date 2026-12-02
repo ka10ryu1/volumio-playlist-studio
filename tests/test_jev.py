@@ -179,6 +179,8 @@ def test_request_contains_only_minimal_structured_data(make_track: TrackFactory)
     }
     # 数値ではなく言葉の区分で送る
     assert body["state"]["audio_descriptors"]["tempo"] == "slow (70-95 BPM)"
+    # 音の立ち上がりの数から作る区分だけで、激しい曲と判断しないよう伝える（#49）
+    assert "rhythmic_density" in body["state"]["note"]
     serialized = json.dumps(body, ensure_ascii=False)
     assert "秘密のフォルダ" not in serialized
     assert ".flac" not in serialized

@@ -55,7 +55,7 @@ ATTRIBUTE_QUESTIONS: dict[Attribute, tuple[str, list[str]]] = {
     Attribute.RELAXATION: (
         "How relaxing this track is likely to feel to a listener",
         [
-            "Not relaxing: tense, aggressive or very busy",
+            "Not relaxing: tense, aggressive or agitating",
             "Slightly relaxing",
             "Moderately relaxing",
             "Quite relaxing",
@@ -104,13 +104,13 @@ ATTRIBUTE_QUESTIONS: dict[Attribute, tuple[str, list[str]]] = {
         ],
     ),
     Attribute.PARTY: (
-        "How suitable this track is for a party or a workout",
+        "How well this track would work for dancing at a party or for keeping up the pace during a workout",
         [
-            "Unsuitable: too slow or quiet",
+            "Unsuitable: calm, slow or not danceable",
             "Mostly unsuitable",
-            "Acceptable",
-            "Suitable",
-            "Very suitable: upbeat and driving",
+            "Acceptable: has some drive, but is not dance or workout music",
+            "Suitable: upbeat with a clear, driving beat",
+            "Very suitable: high-energy, danceable music made for parties or workouts",
         ],
     ),
     Attribute.NIGHT_BGM: (
@@ -130,9 +130,16 @@ ATTRIBUTE_QUESTIONS: dict[Attribute, tuple[str, list[str]]] = {
 _UNDETERMINABLE_NOTE = "判断材料が不足しているためジャンルは不明（確率 {:.2f}）"
 _UNDETERMINABLE_NOTE_PATTERN = re.compile(r"判断材料が不足しているためジャンルは不明（確率 (\d+\.\d+)）")
 
+# tempo と rhythmic_density は音の立ち上がりの数から作るため、細かい音が多い穏やかな曲（アルペジオなど）でも高く出る。
+# 人手の評価で最も静かとした曲が dense・fast と伝わり、Jev がエネルギー感を高く、リラックス度を低く付けていたため、
+# これらだけで激しい曲と判断しないよう伝える（#49）
 _STATE_NOTE = (
     "The audio descriptors were computed automatically from short excerpts and may be inaccurate. "
-    "Estimated tempo may be half or double the true tempo. Lyrics and vocals were not analyzed."
+    "Estimated tempo may be half or double the true tempo. "
+    "Tempo and rhythmic_density are based on counting note onsets, so gentle music with many soft notes "
+    "(such as arpeggios or flowing melodies) can still be described as fast or dense; "
+    "do not treat them alone as signs of high energy or tension. "
+    "Lyrics and vocals were not analyzed."
 )
 
 
