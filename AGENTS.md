@@ -27,12 +27,13 @@
   - Volumio の WebSocket API との通信: websocket-client（Socket.io の部分は `volumio_socketio.py` で自前で実装）
   - データベース: SQLite（標準ライブラリの `sqlite3`）
   - 画面キャプチャの撮影（開発用）: Playwright（`tools/capture_screenshots.py`）
+  - 型検査（開発用）: mypy と ty を併用する（mypy を基準とし、ty で推論の違いによる見落としを補う）
 
 | 用途 | コマンド |
 |---|---|
 | フォーマット | `uv run ruff format .` |
 | リント | `uv run ruff check .` |
-| 型検査 | `uv run mypy` |
+| 型検査 | `uv run mypy` と `uv run ty check`（両方を通す） |
 | テスト（カバレッジ 90% 未満で失敗） | `uv run pytest` |
 | 実通信を行うテスト | `uv run pytest -m integration` |
 
