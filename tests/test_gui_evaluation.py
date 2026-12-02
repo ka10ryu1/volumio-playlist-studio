@@ -18,15 +18,52 @@ from volumio_playlist_studio.models import (
 )
 from volumio_playlist_studio.storage import settings_store
 from volumio_playlist_studio.storage.database import transaction
-from volumio_playlist_studio.storage.evaluations import Split, Verdict, add_to_evaluation_set, load_labels
+from volumio_playlist_studio.storage.evaluations import (
+    EvaluationLabel,
+    Split,
+    Verdict,
+    add_to_evaluation_set,
+    load_labels,
+    save_label,
+)
 from volumio_playlist_studio.storage.playlists import list_playlists
 from volumio_playlist_studio.storage.tracks import upsert_track
 
 
+def _successes(at: AppTest) -> list[str]:
+    return [s.value for s in at.success]
+
+
+def _selected_track(at: AppTest) -> int:
+    value = next(s for s in at.selectbox if s.label == "曲").value
+    assert isinstance(value, int)
+    return value
+
+
+def _open_tab(at: AppTest) -> str:
+    """画面に表示するタブ。タブが状態を持つ場合だけ、選択中のタブが送られる。"""
+    [tabs] = at.get("tab_container")
+    index: int = tabs.proto.tab_container.default_tab_index
+    return at.tabs[index].label
+
+
+def _fail_on(conn: sqlite3.Connection, event: str, table: str) -> None:
+    """保存の失敗（ディスクの空き不足など）を、DB の追加・更新を拒むトリガーで再現する。"""
+    with transaction(conn):
+        conn.execute(f"CREATE TRIGGER fail_{table} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT, 'fail'); END")
+
+
 def test_evaluation_flow(demo: sqlite3.Connection) -> None:
     at = run_view("evaluation_page")
+    assert any("評価対象の曲がまだありません" in i.value for i in at.info)
     click(at, "無作為に選んで追加")
     assert any("評価対象: 40 曲" in m.value for m in at.markdown)
+    # 追加した結果は、描き直した後も読める
+    assert _successes(at) == ["40 曲を評価対象に追加しました。"]
+    ids = list(load_labels(demo))
+    assert _selected_track(at) == ids[0]
+    # 先頭以外の曲を選んで保存し、一覧から外れた後に先頭の未評価の曲へ進むことを確かめる
+    next(s for s in at.selectbox if s.label == "曲").set_value(ids[1]).run()
 
     next(r for r in at.radio if r.label == "ジャンルの判定は").set_value(Verdict.INCORRECT)
     next(s for s in at.selectbox if s.label == "誤りの場合、正しいジャンル").set_value(Genre.WORLD)
@@ -46,6 +83,49 @@ def test_evaluation_flow(demo: sqlite3.Connection) -> None:
     assert len(at.get("download_button")) == 1
 
     assert any("指標" in s.value for s in at.subheader)
+    # 保存できたこと、残りの曲数、次の曲に進んだ理由が分かる。追加の通知は繰り返さない
+    [notice] = _successes(at)
+    assert "の評価を保存しました。未評価は残り 39 曲です。" in notice
+    assert "「未評価の曲だけ表示」がオンのため、次の未評価の曲を表示しています。" in notice
+    assert load_labels(demo)[ids[1]].is_evaluated
+    assert _selected_track(at) == ids[0]
+    assert any("評価済み 1 曲・未評価 39 曲" in m.value for m in at.markdown)
+
+    # 別の操作で描き直すと、前回の通知は表示しない
+    next(s for s in at.select_slider if s.label == "リラックス度").set_value(2).run()
+    assert not _successes(at)
+
+
+def test_saving_with_all_tracks_shown_keeps_selected_track(demo: sqlite3.Connection) -> None:
+    at = run_view("evaluation_page")
+    click(at, "無作為に選んで追加")
+    next(c for c in at.checkbox if c.label == "未評価の曲だけ表示").uncheck().run()
+    # 先頭の曲は選択の初期値と区別できないため、2 番目の曲を選ぶ
+    track_id = list(load_labels(demo))[1]
+    next(s for s in at.selectbox if s.label == "曲").set_value(track_id).run()
+    assert _selected_track(at) == track_id
+    next(r for r in at.radio if r.label == "ジャンルの判定は").set_value(Verdict.PENDING)
+    next(r for r in at.radio if r.label == "ムードの判定は").set_value(Verdict.PENDING)
+
+    click(at, "評価を保存")
+
+    # 一覧から外れないため同じ曲を表示したまま（表示名に ✓ が付いても選択を保つ）、保存できたことを通知する
+    [notice] = _successes(at)
+    assert notice.endswith("の評価を保存しました。未評価は残り 39 曲です。")
+    assert _selected_track(at) == track_id
+    assert load_labels(demo)[track_id].is_evaluated
+    assert any("評価済み 1 曲・未評価 39 曲" in m.value for m in at.markdown)
+
+
+def test_failed_add_shows_error(demo: sqlite3.Connection) -> None:
+    at = run_view("evaluation_page")
+    _fail_on(demo, "INSERT", "evaluations")
+
+    click(at, "無作為に選んで追加")
+
+    assert any("評価対象を追加できませんでした" in e.value for e in at.error)
+    assert not _successes(at)
+    assert not load_labels(demo)
 
 
 def test_evaluation_rejects_inconsistent_input(demo: sqlite3.Connection) -> None:
@@ -55,9 +135,39 @@ def test_evaluation_rejects_inconsistent_input(demo: sqlite3.Connection) -> None
     next(r for r in at.radio if r.label == "ジャンルの判定は").set_value(Verdict.INCORRECT)
     next(r for r in at.radio if r.label == "ムードの判定は").set_value(Verdict.PENDING)
 
+    track_id = _selected_track(at)
+
     click(at, "評価を保存")
 
     assert any("保存できます" in e.value for e in at.error)
+    # 次の曲へ進まず、入力を残す
+    assert not _successes(at)
+    assert _selected_track(at) == track_id
+    assert next(r for r in at.radio if r.label == "ジャンルの判定は").value == Verdict.INCORRECT
+    assert not load_labels(demo)[track_id].is_evaluated
+
+
+def test_failed_save_keeps_input_without_previous_notice(demo: sqlite3.Connection) -> None:
+    at = run_view("evaluation_page")
+    click(at, "無作為に選んで追加")
+    next(r for r in at.radio if r.label == "ジャンルの判定は").set_value(Verdict.PENDING)
+    next(r for r in at.radio if r.label == "ムードの判定は").set_value(Verdict.PENDING)
+    click(at, "評価を保存")
+    assert _successes(at)
+
+    _fail_on(demo, "UPDATE", "evaluations")
+    track_id = _selected_track(at)
+    next(r for r in at.radio if r.label == "ジャンルの判定は").set_value(Verdict.PENDING)
+    next(r for r in at.radio if r.label == "ムードの判定は").set_value(Verdict.PENDING)
+    click(at, "評価を保存")
+
+    # 前回の成功通知を残さず、失敗を伝える。次の曲へ進まず、入力も残す
+    assert any("評価を保存できませんでした" in e.value for e in at.error)
+    assert not _successes(at)
+    assert _selected_track(at) == track_id
+    assert next(r for r in at.radio if r.label == "ジャンルの判定は").value == Verdict.PENDING
+    assert not load_labels(demo)[track_id].is_evaluated
+    assert any("評価済み 1 曲・未評価 39 曲" in m.value for m in at.markdown)
 
 
 def test_evaluation_requires_explicit_verdicts(demo: sqlite3.Connection) -> None:
@@ -74,6 +184,8 @@ def test_evaluation_requires_explicit_verdicts(demo: sqlite3.Connection) -> None
 def test_reopened_evaluation_keeps_saved_labels(demo: sqlite3.Connection) -> None:
     at = run_view("evaluation_page")
     click(at, "無作為に選んで追加")
+    # 先頭の曲は選択の初期値と区別できないため、2 番目の曲を評価する
+    next(s for s in at.selectbox if s.label == "曲").set_value(list(load_labels(demo))[1]).run()
     next(r for r in at.radio if r.label == "ジャンルの判定は").set_value(Verdict.INCORRECT)
     next(s for s in at.selectbox if s.label == "誤りの場合、正しいジャンル").set_value(Genre.WORLD)
     next(r for r in at.radio if r.label == "ムードの判定は").set_value(Verdict.PENDING)
@@ -98,6 +210,11 @@ def test_reopened_evaluation_keeps_saved_labels(demo: sqlite3.Connection) -> Non
     # メモだけを変えて保存しても、人手の正解は変わらない
     next(t for t in at.text_input if t.label == "メモ").input("メモだけ追記")
     click(at, "評価を保存")
+    # 評価済みの曲を直しても、評価済みの曲数は増やさない
+    [notice] = _successes(at)
+    assert notice.endswith("の評価を更新しました（評価済みの曲数は変わりません）。未評価は残り 39 曲です。")
+    assert any("評価済み 1 曲・未評価 39 曲" in m.value for m in at.markdown)
+    assert _selected_track(at) == track_id
     updated = load_labels(demo)[track_id]
     assert (updated.genre_verdict, updated.genre_label, updated.mood_verdict) == (
         saved.genre_verdict,
@@ -123,6 +240,26 @@ def test_playlist_feedback(demo: sqlite3.Connection) -> None:
     [saved] = list_playlists(demo)
     assert saved.satisfaction == 5
     assert saved.entries[0].unsuitable
+    assert _successes(at) == [f"「{saved.name}」の評価を保存しました。"]
+    next(s for s in at.slider if s.label.startswith("満足度")).set_value(4).run()
+    assert not _successes(at)
+
+
+def test_failed_playlist_feedback_keeps_input(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    click(at, "プレイリストを生成")
+    click(at, "プレイリストを保存")
+    at = run_view("evaluation_page")
+    _fail_on(demo, "UPDATE", "playlists")
+
+    next(s for s in at.slider if s.label.startswith("満足度")).set_value(5)
+    click(at, "評価を保存")
+
+    assert any("プレイリストの評価を保存できませんでした" in e.value for e in at.error)
+    assert not _successes(at)
+    assert next(s for s in at.slider if s.label.startswith("満足度")).value == 5
+    [saved] = list_playlists(demo)
+    assert saved.satisfaction is None
 
 
 def test_exclusions_while_creating_playlist_are_summarized(demo: sqlite3.Connection) -> None:
@@ -164,6 +301,62 @@ def playable(app_db: sqlite3.Connection, tmp_path: Path) -> dict[str, int]:
         settings_store.set_value(app_db, settings_store.MUSIC_ROOT_KEY, str(root))
 
     return ids
+
+
+def test_saving_last_track_shows_completion(app_db: sqlite3.Connection, playable: dict[str, int]) -> None:
+    with transaction(app_db):
+        for title in ["再生できる曲", "消えた曲"]:
+            save_label(app_db, EvaluationLabel(playable[title], Split.TUNING, mood_verdict=Verdict.PENDING))
+
+    at = run_view("evaluation_page")
+    assert not any("すべて評価しました" in s for s in _successes(at))
+    assert _selected_track(at) == playable["未対応"]
+    next(r for r in at.radio if r.label == "ジャンルの判定は").set_value(Verdict.PENDING)
+    next(r for r in at.radio if r.label == "ムードの判定は").set_value(Verdict.PENDING)
+
+    click(at, "評価を保存")
+
+    # 最後の 1 曲を保存すると、残りの曲数の代わりに完了と次に進める操作を案内する
+    assert _successes(at) == ["「未対応 — 歌手」の評価を保存しました。", "評価対象の 3 曲をすべて評価しました。"]
+    assert not any(s.label == "曲" for s in at.selectbox)
+    click(at, "評価済みの曲を見直す")
+    assert not next(c for c in at.checkbox if c.label == "未評価の曲だけ表示").value
+    assert next(s for s in at.selectbox if s.label == "曲").options == [
+        "✓ 再生できる曲 — 歌手（調整用）",
+        "✓ 消えた曲 — 歌手（調整用）",
+        "✓ 未対応 — 歌手（調整用）",
+    ]
+    assert not any(b.label == "評価済みの曲を見直す" for b in at.button)
+    assert _open_tab(at) == "評価入力"
+    click(at, "「集計・CSV」を開く")
+    assert _open_tab(at) == "集計・CSV"
+
+
+def test_adding_tracks_distinguishes_unavailable_states(app_db: sqlite3.Connection, tmp_path: Path) -> None:
+    root = tmp_path / "music"
+    with transaction(app_db):
+        settings_store.set_value(app_db, settings_store.MUSIC_ROOT_KEY, str(root))
+
+    at = run_view("evaluation_page")
+    assert any("音楽ライブラリに曲がないため" in c.value for c in at.caption)
+    assert next(b for b in at.button if b.label == "無作為に選んで追加").disabled
+
+    with transaction(app_db):
+        for title in ["曲A", "曲B"]:
+            upsert_track(app_db, str(root), _meta(f"{title}.flac", title), None)
+
+    at = run_view("evaluation_page")
+    assert any("評価対象の曲がまだありません" in i.value for i in at.info)
+    assert any(c.value == "追加できる曲: 2 曲" for c in at.caption)
+    click(at, "無作為に選んで追加")
+
+    # 指定した曲数より少ないことと、追加済みでこれ以上追加できないことを区別して示す
+    assert _successes(at) == [
+        "2 曲を評価対象に追加しました。追加できる曲が 2 曲だけだったため、指定した 40 曲より少なくなっています。"
+    ]
+    assert any("音楽ライブラリの曲は、すべて評価対象に追加済みです。" in c.value for c in at.caption)
+    assert next(b for b in at.button if b.label == "無作為に選んで追加").disabled
+    assert not any("すべて評価しました" in s for s in _successes(at))
 
 
 def _open_track(track_id: int) -> AppTest:

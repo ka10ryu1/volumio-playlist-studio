@@ -1,5 +1,8 @@
 """精度評価画面。判定結果を人手で評価・修正し、分類エンジンごとの指標を比較する。"""
 
+import logging
+import sqlite3
+
 import streamlit as st
 
 from volumio_playlist_studio.classify.base import MOOD_COMPONENTS
@@ -41,6 +44,8 @@ from volumio_playlist_studio.storage.exclusions import list_exclusions
 from volumio_playlist_studio.storage.playlists import SavedPlaylist, list_playlists, set_feedback
 from volumio_playlist_studio.storage.tracks import get_track, list_tracks
 
+logger = logging.getLogger(__name__)
+
 _ENGINE_LABELS = {RULES_ENGINE: "ルールベース（Baseline）", JEV_ENGINE: "Jev"}
 _VERDICT_LABELS = {
     Verdict.CORRECT: "正しい",
@@ -50,6 +55,14 @@ _VERDICT_LABELS = {
 _SPLIT_LABELS = {Split.TUNING: "調整用", Split.HOLDOUT: "検証用"}
 # 分類結果に現れるムードだけを正解の候補にする
 _MOODS = list(MOOD_COMPONENTS)
+_TABS_KEY = "evaluation-tabs"
+_METRICS_TAB = "集計・CSV"
+_ONLY_PENDING_KEY = "eval_only_pending"
+_TRACK_KEY = "eval_track"
+# 保存・追加の結果は st.rerun() で描き直した後に読めるよう、次の表示まで持ち越して 1 回だけ表示する
+_ADDED_NOTICE_KEY = "eval_added_notice"
+_SAVED_NOTICE_KEY = "eval_saved_notice"
+_FEEDBACK_NOTICE_KEY = "eval_feedback_notice"
 
 
 def render(ctx: PageContext) -> None:
@@ -61,7 +74,8 @@ def render(ctx: PageContext) -> None:
 
     tracks = {t.id: t for t in list_tracks(ctx.conn, ctx.library_root)}
     labels = {k: v for k, v in load_labels(ctx.conn).items() if k in tracks}
-    labeling, metrics, feedback = st.tabs(["評価入力", "集計・CSV", "プレイリスト"], key="evaluation-tabs")
+    # 全件を評価した後の案内から「集計・CSV」へ切り替えられるよう、選択中のタブを状態として持つ
+    labeling, metrics, feedback = st.tabs(["評価入力", _METRICS_TAB, "プレイリスト"], key=_TABS_KEY, on_change="rerun")
     with labeling:
         _sample_section(ctx, list(tracks.values()), labels)
         if labels:
@@ -80,8 +94,13 @@ def render(ctx: PageContext) -> None:
 
 def _sample_section(ctx: PageContext, tracks: list[Track], labels: dict[int, EvaluationLabel]) -> None:
     defaults = EvaluationDefaults()
-    evaluated = sum(1 for lb in labels.values() if lb.is_evaluated)
-    st.write(f"評価対象: {len(labels)} 曲（評価済み {evaluated} 曲・未評価 {len(labels) - evaluated} 曲）")
+    _show_notice(_ADDED_NOTICE_KEY)
+    if labels:
+        evaluated = sum(1 for lb in labels.values() if lb.is_evaluated)
+        st.write(f"評価対象: {len(labels)} 曲（評価済み {evaluated} 曲・未評価 {len(labels) - evaluated} 曲）")
+    else:
+        st.info("評価対象の曲がまだありません。「評価対象を追加する」で曲を追加してください。")
+
     with st.popover("評価の進め方", icon=":material/info:"):
         st.write(
             "曲を選び、判定が正しいかを入力して「評価を保存」を押してください。"
@@ -92,7 +111,15 @@ def _sample_section(ctx: PageContext, tracks: list[Track], labels: dict[int, Eva
             "改善の確認には検証用を使います。"
         )
 
+    addable = sum(1 for t in tracks if t.id not in labels)
     with st.expander("評価対象を追加する", expanded=not labels):
+        if not tracks:
+            st.caption("音楽ライブラリに曲がないため、追加できません。")
+        elif not addable:
+            st.caption("音楽ライブラリの曲は、すべて評価対象に追加済みです。")
+        else:
+            st.caption(f"追加できる曲: {addable} 曲")
+
         size = st.slider(
             "追加する曲数",
             defaults.min_sample_size,
@@ -100,13 +127,25 @@ def _sample_section(ctx: PageContext, tracks: list[Track], labels: dict[int, Eva
             defaults.default_sample_size,
         )
         seed = st.number_input("seed", min_value=0, value=0, key="eval-seed")
-        if st.button("無作為に選んで追加"):
-            assignments = select_evaluation_sample(tracks, set(labels), size, int(seed), defaults)
-            with transaction(ctx.conn):
-                add_to_evaluation_set(ctx.conn, assignments)
+        if st.button("無作為に選んで追加", disabled=not addable):
+            _add_sample(ctx, select_evaluation_sample(tracks, set(labels), size, int(seed), defaults), size)
 
-            st.success(f"{len(assignments)} 曲を評価対象に追加しました。")
-            st.rerun()
+
+def _add_sample(ctx: PageContext, assignments: dict[int, Split], size: int) -> None:
+    try:
+        with transaction(ctx.conn):
+            add_to_evaluation_set(ctx.conn, assignments)
+    except sqlite3.Error:
+        logger.exception("evaluation sample add failed: count=%d", len(assignments))
+        st.error("評価対象を追加できませんでした。時間をおいて、もう一度お試しください。")
+        return
+
+    notice = f"{len(assignments)} 曲を評価対象に追加しました。"
+    if len(assignments) < size:
+        notice += f"追加できる曲が {len(assignments)} 曲だけだったため、指定した {size} 曲より少なくなっています。"
+
+    st.session_state[_ADDED_NOTICE_KEY] = notice
+    st.rerun()
 
 
 def _labeling_section(ctx: PageContext, tracks: dict[int, Track], labels: dict[int, EvaluationLabel]) -> None:
@@ -114,12 +153,16 @@ def _labeling_section(ctx: PageContext, tracks: dict[int, Track], labels: dict[i
     engine = st.radio("評価する判定結果", list(_ENGINE_LABELS), format_func=_ENGINE_LABELS.__getitem__, horizontal=True)
     classifications = analysis_store.load_classifications(ctx.conn, engine)
 
-    only_pending = st.checkbox("未評価の曲だけ表示", value=True)
-    ids = [i for i in labels if not (only_pending and labels[i].is_evaluated)]
-    if not ids:
-        st.caption("表示する曲がありません。")
-        return
+    # 完了時の「評価済みの曲を見直す」から切り替えるため、既定値は value= ではなくセッション状態で与える
+    st.session_state.setdefault(_ONLY_PENDING_KEY, True)
+    only_pending = st.checkbox("未評価の曲だけ表示", key=_ONLY_PENDING_KEY)
+    _show_notice(_SAVED_NOTICE_KEY)
+    if all(lb.is_evaluated for lb in labels.values()):
+        _completion_notice(len(labels), only_pending)
+        if only_pending:
+            return
 
+    ids = [i for i in labels if not (only_pending and labels[i].is_evaluated)]
     track_id = st.selectbox(
         "曲",
         ids,
@@ -128,6 +171,8 @@ def _labeling_section(ctx: PageContext, tracks: dict[int, Track], labels: dict[i
         ),
         # 一覧から選ぶだけなので文字入力を受け付けず、スマートフォンでキーボードを出さない
         filter_mode=None,
+        # 保存して表示名に ✓ が付いても選択中の曲を保つ。一覧から外れた場合（未評価の曲だけ表示）は先頭の曲に進む
+        key=_TRACK_KEY,
     )
     if track_id is None:
         return
@@ -145,10 +190,62 @@ def _labeling_section(ctx: PageContext, tracks: dict[int, Track], labels: dict[i
         with st.expander("判定の詳細・属性スコア"):
             classification_details(None if stored is None else stored.result)
 
-    _label_form(ctx, labels[track_id], stored)
+    _label_form(ctx, tracks[track_id], labels, stored, only_pending)
 
 
-def _label_form(ctx: PageContext, label: EvaluationLabel, stored: StoredClassification | None) -> None:
+def _completion_notice(total: int, only_pending: bool) -> None:
+    """評価対象をすべて評価したことと、次に進める操作を表示する。"""
+    st.success(f"評価対象の {total} 曲をすべて評価しました。")
+    st.write("「集計・CSV」で指標を確認し、評価結果を CSV で保存できます。評価済みの曲を開き直すと、評価を直せます。")
+    with st.container(horizontal=True):
+        if only_pending:
+            st.button("評価済みの曲を見直す", on_click=_show_evaluated_tracks)
+
+        st.button(f"「{_METRICS_TAB}」を開く", type="primary", on_click=_open_metrics_tab)
+
+
+def _show_evaluated_tracks() -> None:
+    st.session_state[_ONLY_PENDING_KEY] = False
+
+
+def _open_metrics_tab() -> None:
+    st.session_state[_TABS_KEY] = _METRICS_TAB
+
+
+def _show_notice(key: str) -> None:
+    """前回の操作で持ち越した通知を表示し、再表示で繰り返さないよう消す。"""
+    notice: str | None = st.session_state.pop(key, None)
+    if notice is not None:
+        st.success(notice)
+
+
+def _saved_notice(track: Track, labels: dict[int, EvaluationLabel], was_evaluated: bool, only_pending: bool) -> str:
+    """評価を保存した後に表示する通知。件数は保存前の評価対象から、保存した曲を評価済みとして数える。"""
+    remaining = sum(1 for i, lb in labels.items() if i != track.id and not lb.is_evaluated)
+    if was_evaluated:
+        # 評価済みの曲を直しても評価済みの件数は増えないことを、保存できたことと併せて示す
+        notice = f"「{track_label(track)}」の評価を更新しました（評価済みの曲数は変わりません）。"
+    else:
+        notice = f"「{track_label(track)}」の評価を保存しました。"
+
+    if not remaining:
+        return notice
+
+    notice += f"未評価は残り {remaining} 曲です。"
+    if only_pending and not was_evaluated:
+        notice += "「未評価の曲だけ表示」がオンのため、次の未評価の曲を表示しています。"
+
+    return notice
+
+
+def _label_form(
+    ctx: PageContext,
+    track: Track,
+    labels: dict[int, EvaluationLabel],
+    stored: StoredClassification | None,
+    only_pending: bool,
+) -> None:
+    label = labels[track.id]
     predicted_genre = None if stored is None else stored.result.genre
     predicted_mood = None if stored is None else stored.result.mood
     # 評価済みの曲を開き直したときは、保存済みの評価を初期値にする
@@ -218,24 +315,30 @@ def _label_form(ctx: PageContext, label: EvaluationLabel, stored: StoredClassifi
         st.error("「正しい」は判定結果がある場合だけ、「誤り」は正しい値を選んだ場合だけ保存できます。")
         return
 
-    with transaction(ctx.conn):
-        save_label(
-            ctx.conn,
-            EvaluationLabel(
-                track_id=label.track_id,
-                split=label.split,
-                classification_id=None if stored is None else stored.id,
-                classification_snapshot=None if stored is None else stored.result,
-                genre_verdict=genre_verdict,
-                genre_label=genre_value if isinstance(genre_value, Genre) else None,
-                mood_verdict=mood_verdict,
-                mood_label=mood_value if isinstance(mood_value, Mood) else None,
-                ratings=ratings,
-                note=note.strip() or None,
-            ),
-        )
+    try:
+        with transaction(ctx.conn):
+            save_label(
+                ctx.conn,
+                EvaluationLabel(
+                    track_id=label.track_id,
+                    split=label.split,
+                    classification_id=None if stored is None else stored.id,
+                    classification_snapshot=None if stored is None else stored.result,
+                    genre_verdict=genre_verdict,
+                    genre_label=genre_value if isinstance(genre_value, Genre) else None,
+                    mood_verdict=mood_verdict,
+                    mood_label=mood_value if isinstance(mood_value, Mood) else None,
+                    ratings=ratings,
+                    note=note.strip() or None,
+                ),
+            )
+    except sqlite3.Error:
+        # 描き直さないため、入力と選択中の曲はそのまま残る
+        logger.exception("evaluation label save failed: track_id=%d", label.track_id)
+        st.error("評価を保存できませんでした。入力はそのまま残っています。時間をおいて、もう一度保存してください。")
+        return
 
-    st.success("評価を保存しました。")
+    st.session_state[_SAVED_NOTICE_KEY] = _saved_notice(track, labels, label.is_evaluated, only_pending)
     st.rerun()
 
 
@@ -324,6 +427,7 @@ def _optional_track_label(track: Track | None) -> str:
 
 def _playlist_feedback_section(ctx: PageContext) -> None:
     st.subheader("プレイリストの評価")
+    _show_notice(_FEEDBACK_NOTICE_KEY)
     playlists = list_playlists(ctx.conn)
     if playlists:
         _playlist_feedback_form(ctx, playlists)
@@ -398,12 +502,23 @@ def _playlist_feedback_form(ctx: PageContext, playlists: list[SavedPlaylist]) ->
             placeholder="合わなかった曲を選択",
             filter_mode=None,
         )
-        if st.form_submit_button("評価を保存"):
-            with transaction(ctx.conn):
-                set_feedback(ctx.conn, playlist.id, satisfaction, set(unsuitable))
+        submitted = st.form_submit_button("評価を保存")
 
-            st.success("プレイリストの評価を保存しました。")
-            st.rerun()
+    if not submitted:
+        return
+
+    try:
+        with transaction(ctx.conn):
+            set_feedback(ctx.conn, playlist.id, satisfaction, set(unsuitable))
+    except sqlite3.Error:
+        logger.exception("playlist feedback save failed: playlist_id=%d", playlist.id)
+        st.error(
+            "プレイリストの評価を保存できませんでした。入力はそのまま残っています。時間をおいて、もう一度保存してください。"
+        )
+        return
+
+    st.session_state[_FEEDBACK_NOTICE_KEY] = f"「{playlist.name}」の評価を保存しました。"
+    st.rerun()
 
 
 def _method_label(method: str) -> str:
