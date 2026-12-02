@@ -31,6 +31,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.4",
+    "ty>=1.0.0",
     "types-qrcode>=8.2.0.20260518",
 ]
 
@@ -88,6 +89,17 @@ files = ["src", "tests", "tools"]
 [[tool.mypy.overrides]]
 module = ["soundfile"]
 ignore_missing_imports = true
+
+# mypy に加えて ty（Astral）でも型検査する。mypy を基準とし、ty は推論の違いによる見落としを補うために併用する
+[tool.ty.environment]
+python-version = "3.14"
+
+[tool.ty.src]
+include = ["src", "tests", "tools"]
+
+# 警告（非推奨の API の利用など）も CI で失敗させる
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
