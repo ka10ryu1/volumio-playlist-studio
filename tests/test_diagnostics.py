@@ -725,6 +725,76 @@ def test_attribute_comparison_excludes_holdout_ratings(
     assert "人手のエネルギー感の評価ごと" not in report
 
 
+def test_report_compares_attribute_errors_by_jev_version(
+    db: sqlite3.Connection, make_classification: ClassificationFactory
+) -> None:
+    # (用途, 属性の評価, 質問のバージョンごとの Jev の属性, ルールベースの属性)。バージョンがない曲は未判定
+    rows: list[tuple[Split, dict[Attribute, int], dict[str, dict[str, float | None]], dict[str, float | None]]] = [
+        (
+            Split.TUNING,
+            {Attribute.ENERGY: 1, Attribute.RELAXATION: 5},
+            {
+                "jev-questions-9": {"energy": 1.0, "relaxation": 0.0},
+                "jev-questions-10": {"energy": 0.5, "relaxation": 0.5},
+            },
+            {"energy": 0.25},
+        ),
+        (Split.TUNING, {Attribute.ENERGY: 1}, {"jev-questions-9": {"energy": 0.5}}, {"energy": 0.25}),
+        (
+            Split.HOLDOUT,
+            {Attribute.ENERGY: 5},
+            {"jev-questions-9": {"energy": 0.5}, "jev-questions-10": {"energy": 1.0}},
+            {"energy": 0.75},
+        ),
+        # 属性を評価していない曲は数えない
+        (Split.HOLDOUT, {}, {"jev-questions-10": {"energy": 0.0}}, {"energy": 0.0}),
+    ]
+    with transaction(db):
+        for i, (split, ratings, jev_by_version, rule_values) in enumerate(rows):
+            track_id = upsert_track(db, ROOT, _meta(f"秘密の歌手/{i:02}.flac"), None)
+            _evaluate(db, replace(_mood_label(track_id, Verdict.CORRECT, Mood.FOCUS, split), ratings=ratings))
+            for version, values in jev_by_version.items():
+                save_classification(
+                    db, track_id, replace(make_classification(engine="jev", **values), engine_version=version)
+                )
+
+            save_classification(db, track_id, replace(make_classification(**rule_values), engine_version=RULE_VERSION))
+
+    report = _report(db, host=None)
+    section = _between(report, "### Jev の質問のバージョンごとの属性の誤差", "### ジャンルが不明の内訳")
+
+    # バージョンは数字の大小で並べる（10 を 9 の後にする）
+    header = "| 属性 | Jev jev-questions-9 | Jev jev-questions-10 | ルールベース |\n|---|---:|---:|---:|\n"
+    tuning = _between(section, "調整用（", "\n\n検証用（")
+    assert tuning.startswith(
+        "調整用（属性の評価がある 2 曲。Jev で判定済み: jev-questions-9 2 曲、jev-questions-10 1 曲）:"
+    )
+    assert (
+        header + "| リラックス度 | -1.00（1.00、1 曲） | -0.50（0.50、1 曲） | - |\n"
+        "| エネルギー感 | +0.75（0.75、2 曲） | +0.50（0.50、1 曲） | +0.25（0.25、2 曲） |\n"
+        "| 明るさ | - | - | - |"
+    ) in tuning
+    holdout = section[section.index("検証用（") :]
+    assert holdout.startswith(
+        "検証用（属性の評価がある 1 曲。Jev で判定済み: jev-questions-9 1 曲、jev-questions-10 1 曲）:"
+    )
+    assert (
+        header + "| リラックス度 | - | - | - |\n"
+        "| エネルギー感 | -0.50（0.50、1 曲） | +0.00（0.00、1 曲） | -0.25（0.25、1 曲） |"
+    ) in holdout
+    for secret in SECRETS:
+        assert secret not in report
+
+
+def test_version_errors_without_ratings(library: sqlite3.Connection) -> None:
+    report = _report(library)
+    section = _between(report, "### Jev の質問のバージョンごとの属性の誤差", "### ジャンルが不明の内訳")
+
+    assert "調整用: 属性の評価がある曲なし（精度評価で属性の評価を入力すると集計する）" in section
+    assert "検証用: 属性の評価がある曲なし（精度評価で属性の評価を入力すると集計する）" in section
+    assert "| 属性 |" not in section
+
+
 def test_report_does_not_contain_names_paths_host_or_error_messages(library: sqlite3.Connection) -> None:
     report = _report(library)
 
