@@ -87,7 +87,8 @@ def _playlists(ctx: PageContext, on_playlist: Callable[[], None] | None) -> None
                 "名前": p.name,
                 "曲数": len(p.entries),
                 "合計時間": format_duration(p.total_duration_sec),
-                "満足度": "-" if p.satisfaction is None else p.satisfaction,
+                # 未入力の「-」と同じ列になるため、値も文字列にそろえる（型が混ざると表の変換をやり直してログが出る）
+                "満足度": "-" if p.satisfaction is None else str(p.satisfaction),
                 "Volumio": _registration_summary(ctx, p),
                 "作成日時": p.created_at,
             }
