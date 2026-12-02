@@ -22,7 +22,7 @@ Raspberry Pi 上の Volumio に保存した音楽を PC から SMB 共有経由�
 | librosa による音響特徴量の抽出（区間サンプリング、無音区間の除外、処理時間の記録） | 実装済み（MP3/FLAC/OGG/WAV/AIFF。M4A/AAC はタグのみ） |
 | SQLite への保存（マイグレーション、解析ロジックのバージョン記録、再解析の抑制） | 実装済み |
 | ルールベース分類（タグ＋音響特徴量、Baseline） | 実装済み |
-| TypeSafe Jev による分類（件数の見積もり、上限、エラー時の打ち切り） | 実装済み。**実 API での動作は未確認**（モックした HTTP 応答でのみテスト） |
+| TypeSafe Jev による分類（件数の見積もり、上限、エラー時の打ち切り） | 実装済み。実 API で動作を確認済み（[#7](https://github.com/ka10ryu1/volumio-playlist-studio/issues/7)）。**精度はルールベースと比較しながら改善中**（[#49](https://github.com/ka10ryu1/volumio-playlist-studio/issues/49)） |
 | プレイリスト生成・編集・保存（seed による再現、条件不足時の説明） | 実装済み |
 | 精度評価（人手評価、調整用／検証用の分割、指標、CSV 出力、プレイリストの満足度） | 実装済み |
 | Volumio との連携 | 読み取り（プレイリスト一覧、曲の一覧の取得、ファイルとの照合）は実装済み。**プレイリストの登録はモッククライアントのみ**（[docs/volumio.md](docs/volumio.md)） |
