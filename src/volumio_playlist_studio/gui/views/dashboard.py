@@ -1,6 +1,7 @@
 """選曲を始め、保存したプレイリストとライブラリの状態を確認するホーム画面。"""
 
 from collections.abc import Callable
+from typing import cast
 
 import altair as alt
 import streamlit as st
@@ -119,17 +120,18 @@ def _genres(
         x=alt.X("曲数:Q", axis=None, scale=alt.Scale(domain=[0, max(stats.genre_distribution.values()) * 1.15])),
         tooltip=[alt.Tooltip("ジャンル:N"), alt.Tooltip("曲数:Q", format=",")],
     )
-    bars = base.mark_bar(size=8, cornerRadiusEnd=3).encode(
+    # Altair の mark_* や configure_* は戻り値の型を型検査で推論できない
+    # （mypy では Any、ty では未解決の型変数）ため、Chart に cast する
+    bars = cast(alt.Chart, base.mark_bar(size=8, cornerRadiusEnd=3)).encode(
         color=alt.condition(alt.datum["ジャンル"] == UNKNOWN_GENRE_LABEL, alt.value("#b6bbc5"), alt.value("#677786")),
     )
-    names = base.mark_text(align="left", dy=-15, fontSize=12, color="#262730").encode(
+    names = cast(alt.Chart, base.mark_text(align="left", dy=-15, fontSize=12, color="#262730")).encode(
         x=alt.value(0),
         text="ジャンル:N",
     )
-    counts = base.mark_text(align="left", dx=6, fontSize=12, color="#262730").encode(text="曲数:Q")
-    st.altair_chart(
-        (bars + names + counts).properties(height=alt.Step(44)).configure_view(stroke=None), width="stretch"
-    )
+    counts = cast(alt.Chart, base.mark_text(align="left", dx=6, fontSize=12, color="#262730")).encode(text="曲数:Q")
+    chart = cast(alt.LayerChart, (bars + names + counts).properties(height=alt.Step(44)).configure_view(stroke=None))
+    st.altair_chart(chart, width="stretch")
     choices = [genre for name, _ in distribution for genre, label in GENRE_LABELS.items() if label == name]
     if not choices:
         st.caption("ジャンルはすべて不明です。音楽ライブラリで分類結果を確認できます。")

@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -260,7 +260,7 @@ def _verdict[T: (Genre, Mood)](
 
 
 @contextmanager
-def run_app(data_dir: Path, *, show_jev_forms: bool = False) -> Iterator[str]:
+def run_app(data_dir: Path, *, show_jev_forms: bool = False) -> Generator[str]:
     """一時フォルダの DB を使って Streamlit を起動し、接続先の URL を返す。
 
     Args:

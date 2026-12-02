@@ -193,7 +193,7 @@ uv run python -m volumio_playlist_studio.launcher   # 起動（ブラウザを�
 | フォーマット | `uv run ruff format .` |
 | 空行の挿入（インデントが戻る箇所） | `uv run python tools/insert_block_blank_lines.py src tests tools` |
 | リント | `uv run ruff check .` |
-| 型検査 | `uv run mypy` |
+| 型検査 | `uv run mypy` と `uv run ty check`（両方を通す） |
 | テスト（カバレッジ 90% 未満で失敗） | `uv run pytest` |
 | 画面キャプチャの撮り直し（[docs/SCREENSHOTS.md](docs/SCREENSHOTS.md#撮り直し方)） | `uv run python tools/capture_screenshots.py` |
 

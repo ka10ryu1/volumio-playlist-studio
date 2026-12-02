@@ -6,7 +6,7 @@
 
 import math
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 import altair as alt
 import streamlit as st
@@ -162,10 +162,12 @@ def _chart(
         )
     ).encode(x, y, tooltip=["曲名:N", "アーティスト:N", "ジャンル:N"])
     if preview is None:
-        tracks = tracks.mark_circle(size=30, opacity=0.35)
+        # Altair の mark_* は戻り値の型を型検査で推論できない（mypy では Any、ty では未解決の型変数）ため、
+        # このモジュールでは Chart に cast して受ける
+        tracks = cast(alt.Chart, tracks.mark_circle(size=30, opacity=0.35))
     else:
         # 色はテーマに任せ、選ばれる曲は不透明度と大きさで区別する
-        tracks = tracks.mark_circle().encode(
+        tracks = cast(alt.Chart, tracks.mark_circle()).encode(
             opacity=alt.condition(alt.datum.chosen, alt.value(0.9), alt.value(0.15)),
             size=alt.condition(alt.datum.chosen, alt.value(50), alt.value(25)),
         )
@@ -234,7 +236,10 @@ def _marker_layers(rows: list[dict[str, object]], x: alt.X, y: alt.Y, style: _Ma
 
     tooltip = ["雰囲気:N", "説明文:N"] if any("説明文" in row for row in rows) else ["雰囲気:N"]
     chart = alt.Chart(alt.InlineData(values=rows)).encode(x, y, tooltip=tooltip)
-    markers = chart.mark_point(shape=style.shape, size=style.size, filled=True, opacity=1.0, color=style.color)
+    markers = cast(
+        alt.Chart,
+        chart.mark_point(shape=style.shape, size=style.size, filled=True, opacity=1.0, color=style.color),
+    )
     labels = chart.encode(text="雰囲気:N")
     positions = dict.fromkeys(str(row["名前の位置"]) for row in rows)
     label_layers = [
@@ -258,8 +263,8 @@ def _circle_layer(request: CircleRequest, x: alt.X, y: alt.Y) -> alt.Chart:
         }
         for i in range(_CIRCLE_VERTICES + 1)
     ]
-    # Altair の型定義では mark_line の戻り値が Any になるため、Chart として受ける。マップの外にはみ出す部分は描かない
-    line: alt.Chart = alt.Chart(alt.InlineData(values=vertices)).mark_line(clip=True, strokeDash=[6, 4])
+    # マップの外にはみ出す部分は描かない
+    line = cast(alt.Chart, alt.Chart(alt.InlineData(values=vertices)).mark_line(clip=True, strokeDash=[6, 4]))
     return line.encode(x, y, order="order:Q")
 
 
@@ -270,21 +275,24 @@ def _label_layers(
     align, dx, dy = position
     weight: Literal["bold", "normal"] = "bold" if style.bold else "normal"
     if style.text_color is None:
-        text = labels.mark_text(align=align, dx=dx, dy=dy, fontWeight=weight)
+        text = cast(alt.Chart, labels.mark_text(align=align, dx=dx, dy=dy, fontWeight=weight))
     else:
-        text = labels.mark_text(align=align, dx=dx, dy=dy, fontWeight=weight, color=style.text_color)
+        text = cast(alt.Chart, labels.mark_text(align=align, dx=dx, dy=dy, fontWeight=weight, color=style.text_color))
 
     background = st.get_option("theme.backgroundColor")
     if not isinstance(background, str):
         return [text]
 
-    halo = labels.mark_text(
-        align=align,
-        dx=dx,
-        dy=dy,
-        fontWeight=weight,
-        stroke=background,
-        strokeWidth=_LABEL_HALO_WIDTH,
-        strokeJoin="round",
+    halo = cast(
+        alt.Chart,
+        labels.mark_text(
+            align=align,
+            dx=dx,
+            dy=dy,
+            fontWeight=weight,
+            stroke=background,
+            strokeWidth=_LABEL_HALO_WIDTH,
+            strokeJoin="round",
+        ),
     )
     return [halo, text]
