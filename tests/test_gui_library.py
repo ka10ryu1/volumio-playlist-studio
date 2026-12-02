@@ -14,6 +14,7 @@ from volumio_playlist_studio.scanner import scan_library
 from volumio_playlist_studio.storage import settings_store
 from volumio_playlist_studio.storage.album_judgments import AlbumJudgmentRecord, save_album_judgment
 from volumio_playlist_studio.storage.database import transaction
+from volumio_playlist_studio.storage.evaluations import Split, add_to_evaluation_set
 from volumio_playlist_studio.storage.tracks import list_tracks, upsert_track
 
 
@@ -207,6 +208,32 @@ def test_jev_panel_shows_estimate_before_calling_api(
     assert any("未判定の曲: **4 曲**" in m.value for m in at.markdown)
     assert any("リクエスト: **4 件**" in m.value for m in at.markdown)
     assert next(b for b in at.button if b.label == "Jev で判定").disabled  # 確認前は押せない
+
+
+def test_jev_panel_limits_targets_to_evaluation_split(
+    app_db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "Music"
+    generate_sample_audio(folder, seconds=3.0)
+    scan_library(app_db, folder)
+    root = folder.as_posix()
+    ids = [t.id for t in list_tracks(app_db, root)]
+    with transaction(app_db):
+        settings_store.set_value(app_db, settings_store.MUSIC_ROOT_KEY, root)
+        add_to_evaluation_set(app_db, {ids[0]: Split.TUNING, ids[1]: Split.HOLDOUT})
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "dummy-key-for-test")
+    at = run_view("library")
+    at.checkbox(key="jev-confirm-None").check().run()
+    assert not next(b for b in at.button if b.label == "Jev で判定").disabled
+
+    at.radio(key="jev-target").set_value(Split.TUNING).run()
+    assert any("未判定の曲: **1 曲**" in m.value for m in at.markdown)
+    assert any("リクエスト: **1 件**" in m.value for m in at.markdown)
+    assert any("評価済みの曲も対象になります" in c.value for c in at.caption)
+    # 判定する曲を切り替えたら、件数の確認をやり直すまで押せない
+    assert not at.checkbox(key="jev-confirm-tuning").value
+    assert next(b for b in at.button if b.label == "Jev で判定").disabled
 
 
 def test_children_panel_shows_estimate_and_judged_albums(

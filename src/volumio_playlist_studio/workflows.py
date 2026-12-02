@@ -42,6 +42,7 @@ from volumio_playlist_studio.storage.custom_moods import (
     save_custom_mood,
 )
 from volumio_playlist_studio.storage.database import transaction, utc_now
+from volumio_playlist_studio.storage.evaluations import Split, load_labels
 from volumio_playlist_studio.storage.jev_usage import JevUsageKind, JevUsageRecord, record_usage
 from volumio_playlist_studio.storage.playlists import RegistrationRecord, save_registration
 from volumio_playlist_studio.storage.tracks import list_tracks
@@ -65,7 +66,7 @@ class JevEstimate:
     """Jev の実行前に表示する見積もり。
 
     Attributes:
-        pending_tracks: 現在の質問定義で未判定の曲数。
+        pending_tracks: 対象のうち、現在の質問定義で未判定の曲数。
         tracks_this_run: 今回の実行で判定する曲数（1 回の上限を適用後）。
         requests_this_run: 今回の実行で送るリクエスト数（1 曲 1 リクエスト。SDK の自動再試行は含まない）。
         questions_per_request: 1 リクエストあたりの質問数。
@@ -144,12 +145,32 @@ def run_analysis(conn: sqlite3.Connection, root: Path, control: JobControl, *, r
     return message
 
 
-def estimate_jev(conn: sqlite3.Connection, library_root: str) -> JevEstimate:
-    """Jev による判定の対象曲数とリクエスト数を見積もる。API は呼ばない。"""
+def estimate_jev(conn: sqlite3.Connection, library_root: str, target: Split | None = None) -> JevEstimate:
+    """Jev による判定の対象曲数とリクエスト数を見積もる。API は呼ばない。
+
+    Args:
+        conn: DB 接続。
+        library_root: 音楽ライブラリのルート。
+        target: 精度評価の対象のうち、この用途の曲だけを判定する場合に指定する。None なら未判定のすべての曲。
+    """
     settings = settings_store.get_jev_settings(conn)
-    pending = len(analysis_store.tracks_without_classification(conn, library_root, JEV_ENGINE, JEV_QUESTION_VERSION))
+    pending = len(_pending_jev_tracks(conn, library_root, target))
     this_run = min(pending, settings.max_tracks_per_run)
     return JevEstimate(pending, this_run, this_run, len(build_questions()))
+
+
+def _pending_jev_tracks(conn: sqlite3.Connection, library_root: str, target: Split | None) -> list[Track]:
+    """現在の質問定義で未判定の曲。target を指定した場合は、精度評価のその用途の曲だけに絞る。
+
+    質問を直した後に、評価対象の曲だけを判定し直して改善を確かめるため（#49）。検証用の曲を調整用と分けて
+    判定できるようにし、調整用で確かめるまで検証用の曲に料金をかけずに済むようにする。
+    """
+    tracks = analysis_store.tracks_without_classification(conn, library_root, JEV_ENGINE, JEV_QUESTION_VERSION)
+    if target is None:
+        return tracks
+
+    targets = {track_id for track_id, label in load_labels(conn).items() if label.split == target}
+    return [t for t in tracks if t.id in targets]
 
 
 def run_jev(
@@ -157,6 +178,7 @@ def run_jev(
     library_root: str,
     control: JobControl,
     transport: httpx2.BaseTransport | None = None,
+    target: Split | None = None,
 ) -> str:
     """未判定の楽曲を、1 回の上限の曲数まで Jev で判定する。
 
@@ -165,12 +187,13 @@ def run_jev(
         library_root: 音楽ライブラリのルート。
         control: 進捗通知と中断の受け付け。
         transport: HTTP の送受信を差し替える場合に指定する（テスト用）。
+        target: 精度評価の対象のうち、この用途の曲だけを判定する場合に指定する。None なら未判定のすべての曲。
 
     Raises:
         JevUnavailableError: API キーが設定されていない場合。
     """
     settings = settings_store.get_jev_settings(conn)
-    tracks = analysis_store.tracks_without_classification(conn, library_root, JEV_ENGINE, JEV_QUESTION_VERSION)
+    tracks = _pending_jev_tracks(conn, library_root, target)
     features = analysis_store.load_features(conn, [t.id for t in tracks])
     with create_client(settings, transport=transport) as client:
         classifier = JevClassifier(client=client, settings=settings, mood_decision=MoodDecision())
