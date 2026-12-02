@@ -159,7 +159,9 @@ def test_titles_are_not_sent_when_disabled_and_are_capped(make_track: TrackFacto
     assert isinstance(without_titles, dict)
     assert isinstance(with_titles, dict)
     assert "track_titles" not in without_titles
-    assert len(with_titles["track_titles"]) == MAX_TRACK_TITLES
+    track_titles = with_titles["track_titles"]
+    assert isinstance(track_titles, list)
+    assert len(track_titles) == MAX_TRACK_TITLES
 
 
 def test_empty_album_is_rejected() -> None:
