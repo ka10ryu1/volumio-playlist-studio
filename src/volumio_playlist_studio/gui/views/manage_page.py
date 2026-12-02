@@ -15,6 +15,8 @@ from volumio_playlist_studio.gui.widgets import (
     format_duration,
     page_title,
     reset_selection_if_changed,
+    set_notice,
+    show_notice,
     track_label,
 )
 from volumio_playlist_studio.storage.custom_moods import list_custom_moods
@@ -31,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 _TABLE_KEY = "manage_playlists"
 _LISTED_IDS_KEY = "manage_playlists_ids"
-_DELETED_NAMES_KEY = "manage_deleted_names"
+_DELETED_NOTICE_KEY = "manage_deleted_notice"
 _NOT_REGISTERED = "未登録"
 _OPEN_PLAYLIST_KEY = "manage_open_playlist"
 
@@ -66,9 +68,7 @@ def render(
 
 
 def _playlists(ctx: PageContext, on_playlist: Callable[[], None] | None) -> None:
-    deleted_names: list[str] | None = st.session_state.pop(_DELETED_NAMES_KEY, None)
-    if deleted_names:
-        st.success(f"{''.join(f'「{name}」' for name in deleted_names)}を削除しました。")
+    show_notice(_DELETED_NOTICE_KEY)
 
     playlists = list_playlists(ctx.conn)
     if _opened_playlist(ctx, playlists):
@@ -180,7 +180,7 @@ def _delete(ctx: PageContext, playlists: list[SavedPlaylist]) -> None:
         return
 
     logger.info("playlists_deleted: ids=%s", ",".join(str(p.id) for p in playlists))
-    st.session_state[_DELETED_NAMES_KEY] = [p.name for p in playlists]
+    set_notice(_DELETED_NOTICE_KEY, f"{''.join(f'「{p.name}」' for p in playlists)}を削除しました。")
     # 削除後の一覧で、別の行が選ばれたままにならないようにする
     st.session_state.pop(_TABLE_KEY, None)
     st.rerun()

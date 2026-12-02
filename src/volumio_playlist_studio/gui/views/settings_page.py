@@ -14,7 +14,7 @@ from volumio_playlist_studio.config import (
 )
 from volumio_playlist_studio.diagnostics import ReportContext, build_report
 from volumio_playlist_studio.gui.context import PageContext
-from volumio_playlist_studio.gui.widgets import music_folder_form, page_title
+from volumio_playlist_studio.gui.widgets import music_folder_form, page_title, set_notice, show_notice
 from volumio_playlist_studio.models import CLASSIFICATION_SOURCE_LABELS, ClassificationSource
 from volumio_playlist_studio.storage import analysis as analysis_store
 from volumio_playlist_studio.storage import settings_store
@@ -67,8 +67,7 @@ def _volumio_section(ctx: PageContext) -> None:
         if st.form_submit_button("保存"):
             _save_volumio_host(ctx, host.strip())
 
-    if st.session_state.pop(_VOLUMIO_SAVED_KEY, False):
-        st.success("保存しました。")
+    show_notice(_VOLUMIO_SAVED_KEY)
 
     if current is not None and st.button("接続テスト（プレイリスト一覧を読み取る）"):
         _test_volumio_connection(current)
@@ -86,7 +85,7 @@ def _save_volumio_host(ctx: PageContext, host: str) -> None:
         settings_store.set_value(ctx.conn, settings_store.VOLUMIO_HOST_KEY, host)
 
     # 保存した接続先で「現在」の表示と接続テストのボタンを出し直すため、画面を描き直す
-    st.session_state[_VOLUMIO_SAVED_KEY] = True
+    set_notice(_VOLUMIO_SAVED_KEY, "保存しました。")
     st.rerun()
 
 

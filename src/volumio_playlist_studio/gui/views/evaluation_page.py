@@ -25,6 +25,8 @@ from volumio_playlist_studio.gui.widgets import (
     genre_label,
     mood_label,
     page_title,
+    set_notice,
+    show_notice,
     track_label,
 )
 from volumio_playlist_studio.models import ATTRIBUTE_LABELS, Attribute, Genre, Mood, Track
@@ -94,7 +96,7 @@ def render(ctx: PageContext) -> None:
 
 def _sample_section(ctx: PageContext, tracks: list[Track], labels: dict[int, EvaluationLabel]) -> None:
     defaults = EvaluationDefaults()
-    _show_notice(_ADDED_NOTICE_KEY)
+    show_notice(_ADDED_NOTICE_KEY, toast=True)
     if labels:
         evaluated = sum(1 for lb in labels.values() if lb.is_evaluated)
         st.write(f"評価対象: {len(labels)} 曲（評価済み {evaluated} 曲・未評価 {len(labels) - evaluated} 曲）")
@@ -144,7 +146,7 @@ def _add_sample(ctx: PageContext, assignments: dict[int, Split], size: int) -> N
     if len(assignments) < size:
         notice += f"追加できる曲が {len(assignments)} 曲だけだったため、指定した {size} 曲より少なくなっています。"
 
-    st.session_state[_ADDED_NOTICE_KEY] = notice
+    set_notice(_ADDED_NOTICE_KEY, notice)
     st.rerun()
 
 
@@ -156,7 +158,7 @@ def _labeling_section(ctx: PageContext, tracks: dict[int, Track], labels: dict[i
     # 完了時の「評価済みの曲を見直す」から切り替えるため、既定値は value= ではなくセッション状態で与える
     st.session_state.setdefault(_ONLY_PENDING_KEY, True)
     only_pending = st.checkbox("未評価の曲だけ表示", key=_ONLY_PENDING_KEY)
-    _show_notice(_SAVED_NOTICE_KEY)
+    show_notice(_SAVED_NOTICE_KEY, toast=True)
     if all(lb.is_evaluated for lb in labels.values()):
         _completion_notice(len(labels), only_pending)
         if only_pending:
@@ -210,16 +212,6 @@ def _show_evaluated_tracks() -> None:
 
 def _open_metrics_tab() -> None:
     st.session_state[_TABS_KEY] = _METRICS_TAB
-
-
-def _show_notice(key: str) -> None:
-    """前回の操作で持ち越した通知を表示し、再表示で繰り返さないよう消す。"""
-    notice: str | None = st.session_state.pop(key, None)
-    if notice is not None:
-        st.success(notice)
-        # 保存ボタンを押した位置のままスクロールして描き直すため、上の通知は画面外になりやすい。
-        # スクロール位置によらず目に入るよう、同じ内容をトーストでも出す
-        st.toast(notice, duration="long")
 
 
 def _saved_notice(track: Track, labels: dict[int, EvaluationLabel], was_evaluated: bool, only_pending: bool) -> str:
@@ -341,7 +333,7 @@ def _label_form(
         st.error("評価を保存できませんでした。入力はそのまま残っています。時間をおいて、もう一度保存してください。")
         return
 
-    st.session_state[_SAVED_NOTICE_KEY] = _saved_notice(track, labels, label.is_evaluated, only_pending)
+    set_notice(_SAVED_NOTICE_KEY, _saved_notice(track, labels, label.is_evaluated, only_pending))
     st.rerun()
 
 
@@ -430,7 +422,7 @@ def _optional_track_label(track: Track | None) -> str:
 
 def _playlist_feedback_section(ctx: PageContext) -> None:
     st.subheader("プレイリストの評価")
-    _show_notice(_FEEDBACK_NOTICE_KEY)
+    show_notice(_FEEDBACK_NOTICE_KEY, toast=True)
     playlists = list_playlists(ctx.conn)
     if playlists:
         _playlist_feedback_form(ctx, playlists)
@@ -520,7 +512,7 @@ def _playlist_feedback_form(ctx: PageContext, playlists: list[SavedPlaylist]) ->
         )
         return
 
-    st.session_state[_FEEDBACK_NOTICE_KEY] = f"「{playlist.name}」の評価を保存しました。"
+    set_notice(_FEEDBACK_NOTICE_KEY, f"「{playlist.name}」の評価を保存しました。")
     st.rerun()
 
 
