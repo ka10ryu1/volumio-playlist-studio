@@ -217,6 +217,9 @@ def _show_notice(key: str) -> None:
     notice: str | None = st.session_state.pop(key, None)
     if notice is not None:
         st.success(notice)
+        # 保存ボタンを押した位置のままスクロールして描き直すため、上の通知は画面外になりやすい。
+        # スクロール位置によらず目に入るよう、同じ内容をトーストでも出す
+        st.toast(notice, duration="long")
 
 
 def _saved_notice(track: Track, labels: dict[int, EvaluationLabel], was_evaluated: bool, only_pending: bool) -> str:

@@ -34,6 +34,10 @@ def _successes(at: AppTest) -> list[str]:
     return [s.value for s in at.success]
 
 
+def _toasts(at: AppTest) -> list[str]:
+    return [t.value for t in at.toast]
+
+
 def _selected_track(at: AppTest) -> int:
     value = next(s for s in at.selectbox if s.label == "曲").value
     assert isinstance(value, int)
@@ -60,6 +64,8 @@ def test_evaluation_flow(demo: sqlite3.Connection) -> None:
     assert any("評価対象: 40 曲" in m.value for m in at.markdown)
     # 追加した結果は、描き直した後も読める
     assert _successes(at) == ["40 曲を評価対象に追加しました。"]
+    # 保存ボタンの位置までスクロールしていても分かるよう、同じ内容をトーストでも出す
+    assert _toasts(at) == ["40 曲を評価対象に追加しました。"]
     ids = list(load_labels(demo))
     assert _selected_track(at) == ids[0]
     # 先頭以外の曲を選んで保存し、一覧から外れた後に先頭の未評価の曲へ進むことを確かめる
@@ -87,6 +93,7 @@ def test_evaluation_flow(demo: sqlite3.Connection) -> None:
     [notice] = _successes(at)
     assert "の評価を保存しました。未評価は残り 39 曲です。" in notice
     assert "「未評価の曲だけ表示」がオンのため、次の未評価の曲を表示しています。" in notice
+    assert _toasts(at) == [notice]
     assert load_labels(demo)[ids[1]].is_evaluated
     assert _selected_track(at) == ids[0]
     assert any("評価済み 1 曲・未評価 39 曲" in m.value for m in at.markdown)
@@ -94,6 +101,7 @@ def test_evaluation_flow(demo: sqlite3.Connection) -> None:
     # 別の操作で描き直すと、前回の通知は表示しない
     next(s for s in at.select_slider if s.label == "リラックス度").set_value(2).run()
     assert not _successes(at)
+    assert not _toasts(at)
 
 
 def test_saving_with_all_tracks_shown_keeps_selected_track(demo: sqlite3.Connection) -> None:
@@ -164,6 +172,7 @@ def test_failed_save_keeps_input_without_previous_notice(demo: sqlite3.Connectio
     # 前回の成功通知を残さず、失敗を伝える。次の曲へ進まず、入力も残す
     assert any("評価を保存できませんでした" in e.value for e in at.error)
     assert not _successes(at)
+    assert not _toasts(at)
     assert _selected_track(at) == track_id
     assert next(r for r in at.radio if r.label == "ジャンルの判定は").value == Verdict.PENDING
     assert not load_labels(demo)[track_id].is_evaluated
@@ -241,8 +250,10 @@ def test_playlist_feedback(demo: sqlite3.Connection) -> None:
     assert saved.satisfaction == 5
     assert saved.entries[0].unsuitable
     assert _successes(at) == [f"「{saved.name}」の評価を保存しました。"]
+    assert _toasts(at) == [f"「{saved.name}」の評価を保存しました。"]
     next(s for s in at.slider if s.label.startswith("満足度")).set_value(4).run()
     assert not _successes(at)
+    assert not _toasts(at)
 
 
 def test_failed_playlist_feedback_keeps_input(demo: sqlite3.Connection) -> None:
