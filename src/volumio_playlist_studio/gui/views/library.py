@@ -22,8 +22,16 @@ from volumio_playlist_studio.gui.widgets import (
 )
 from volumio_playlist_studio.models import ClassificationResult, Track
 from volumio_playlist_studio.storage import analysis as analysis_store
+from volumio_playlist_studio.storage.evaluations import Split
 from volumio_playlist_studio.storage.tracks import duplicate_groups, list_tracks
 from volumio_playlist_studio.workflows import estimate_jev, run_analysis, run_jev, run_scan
+
+# Jev で判定する曲の範囲。精度評価の曲だけを選ぶと、質問を直した後に評価対象の曲だけを判定し直せる（#49）
+_JEV_TARGET_LABELS: dict[Split | None, str] = {
+    None: "未判定のすべての曲",
+    Split.TUNING: "精度評価の調整用の曲だけ",
+    Split.HOLDOUT: "精度評価の検証用の曲だけ",
+}
 
 
 def render(ctx: PageContext) -> None:
@@ -82,7 +90,21 @@ def _jev_panel(ctx: PageContext, library_root: str, busy: bool) -> None:
         st.info("TYPESAFE_API_KEY が未設定のため、Jev は利用できません。ルールベースの分類で選曲できます。")
         return
 
-    estimate = estimate_jev(ctx.conn, library_root)
+    target = st.radio(
+        "判定する曲",
+        list(_JEV_TARGET_LABELS),
+        format_func=_JEV_TARGET_LABELS.__getitem__,
+        horizontal=True,
+        key="jev-target",
+    )
+    if target is not None:
+        st.caption(
+            "精度評価の対象のうち、現在の質問のバージョンで未判定の曲だけを判定します。"
+            "質問を直してバージョンが上がると、評価済みの曲も対象になります。"
+            "検証用の曲は、調整用の曲で改善を確かめた後に判定してください。"
+        )
+
+    estimate = estimate_jev(ctx.conn, library_root, target)
     st.write(
         f"未判定の曲: **{estimate.pending_tracks} 曲**　今回判定する曲: **{estimate.tracks_this_run} 曲**"
         f"（1 回の上限は設定画面で変更できます）"
@@ -95,9 +117,14 @@ def _jev_panel(ctx: PageContext, library_root: str, busy: bool) -> None:
         "送信するのはタグ情報と音響特徴量の区分だけで、音声ファイルやファイルパスは送りません。"
         "料金は TypeSafe の料金体系に従います。"
     )
-    confirmed = st.checkbox("上記の件数で API を呼び出すことを確認しました")
+    # 判定する曲を切り替えると件数が変わるため、確認は切り替えるたびにやり直してもらう
+    confirmed = st.checkbox("上記の件数で API を呼び出すことを確認しました", key=f"jev-confirm-{target}")
     if st.button("Jev で判定", disabled=busy or not confirmed or estimate.tracks_this_run == 0):
-        start_job("Jev 判定", ctx.config.database_path, lambda conn, control: run_jev(conn, library_root, control))
+        start_job(
+            "Jev 判定",
+            ctx.config.database_path,
+            lambda conn, control: run_jev(conn, library_root, control, target=target),
+        )
         st.rerun()
 
 

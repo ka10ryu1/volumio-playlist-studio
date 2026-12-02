@@ -7,10 +7,11 @@ import json
 import sqlite3
 from collections.abc import Callable
 from compression import zstd
+from dataclasses import replace
 
 import httpx2
 import pytest
-from conftest import TrackFactory
+from conftest import ClassificationFactory, TrackFactory
 from typesafe_sdk import RetryPolicy, TypeSafeClient
 
 from volumio_playlist_studio.classify.jev import (
@@ -26,7 +27,8 @@ from volumio_playlist_studio.classify.runner import ClassificationRunSummary, Ru
 from volumio_playlist_studio.config import JEV_QUESTION_VERSION, JevSettings
 from volumio_playlist_studio.jobs import JobControl
 from volumio_playlist_studio.models import Attribute, AudioFeatures, Genre, Mood, TitleSource, TrackMetadata
-from volumio_playlist_studio.storage.analysis import list_errors, load_classifications
+from volumio_playlist_studio.storage.analysis import list_errors, load_classifications, save_classification
+from volumio_playlist_studio.storage.evaluations import Split, add_to_evaluation_set
 from volumio_playlist_studio.storage.jev_usage import JevUsageKind, list_usage
 from volumio_playlist_studio.storage.tracks import get_track, upsert_track
 from volumio_playlist_studio.workflows import estimate_jev, run_jev
@@ -373,3 +375,26 @@ def test_estimate_and_run_jev_workflow(db: sqlite3.Connection) -> None:
     # 判定する曲がなければ記録しない
     run_jev(db, "/music", JobControl(), httpx2.MockTransport(Recorder([ok()])))
     assert len(list_usage(db)) == 1
+
+
+def test_run_jev_limited_to_evaluation_split(
+    db: sqlite3.Connection, make_classification: ClassificationFactory
+) -> None:
+    ids = [track_id for track_id, _ in _register_tracks(db, 5)]
+    add_to_evaluation_set(db, {ids[0]: Split.TUNING, ids[1]: Split.TUNING, ids[2]: Split.TUNING, ids[3]: Split.HOLDOUT})
+    # 現在の質問のバージョンで判定済みの曲は再判定しない。古いバージョンの結果しかない曲は対象にする
+    current = replace(make_classification(engine="jev"), engine_version=JEV_QUESTION_VERSION)
+    save_classification(db, ids[2], current)
+    save_classification(db, ids[0], replace(current, engine_version="jev-questions-old"))
+
+    estimate = estimate_jev(db, "/music", Split.TUNING)
+    message = run_jev(db, "/music", JobControl(), httpx2.MockTransport(Recorder([ok()])), target=Split.TUNING)
+
+    assert (estimate.pending_tracks, estimate.tracks_this_run, estimate.requests_this_run) == (2, 2, 2)
+    assert "判定 2 曲" in message
+    assert "未判定の残り 0 曲" in message
+    assert set(load_classifications(db, "jev", JEV_QUESTION_VERSION)) == {ids[0], ids[1], ids[2]}
+    # 検証用の曲と、評価対象でない曲は判定していない
+    assert estimate_jev(db, "/music", Split.TUNING).pending_tracks == 0
+    assert estimate_jev(db, "/music", Split.HOLDOUT).pending_tracks == 1
+    assert estimate_jev(db, "/music").pending_tracks == 2
