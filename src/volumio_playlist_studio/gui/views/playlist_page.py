@@ -16,7 +16,14 @@ from volumio_playlist_studio.config import PlaylistDefaults
 from volumio_playlist_studio.gui.context import PageContext
 from volumio_playlist_studio.gui.views import mood_map_panel
 from volumio_playlist_studio.gui.views.playlist_tracks import close_player, track_list
-from volumio_playlist_studio.gui.widgets import format_duration, genre_label, page_title, track_label
+from volumio_playlist_studio.gui.widgets import (
+    format_duration,
+    genre_label,
+    page_title,
+    set_notice,
+    show_notice,
+    track_label,
+)
 from volumio_playlist_studio.models import (
     CLASSIFICATION_SOURCE_LABELS,
     MOOD_LABELS,
@@ -145,8 +152,7 @@ def suggest_genre(genre: Genre | None) -> None:
 
 def _genre_suggestion() -> bool:
     """明示的に反映したときだけジャンル条件を変更する。生成済みの曲には触れない。"""
-    if st.session_state.pop(_GENRE_APPLIED_KEY, False):
-        st.success("ジャンル条件を反映しました。「プレイリストを生成」で曲を選び直せます。")
+    if show_notice(_GENRE_APPLIED_KEY):
         return True
 
     genre = st.session_state.get(_SUGGESTED_GENRE_KEY)
@@ -168,7 +174,7 @@ def _apply_genre(genre: Genre) -> None:
     st.session_state["pl_genre_mode"] = GenreMode.ONLY
     st.session_state["pl_genres"] = [genre]
     st.session_state.pop(_SUGGESTED_GENRE_KEY, None)
-    st.session_state[_GENRE_APPLIED_KEY] = True
+    set_notice(_GENRE_APPLIED_KEY, "ジャンル条件を反映しました。「プレイリストを生成」で曲を選び直せます。")
 
 
 def render(

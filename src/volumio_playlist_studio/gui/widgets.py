@@ -35,6 +35,37 @@ def page_title(title: str) -> None:
         st.button("更新", icon=":material/refresh:", type="tertiary", help="画面を最新の状態に描き直します")
 
 
+def set_notice(key: str, message: str) -> None:
+    """次の描画で 1 回だけ表示する成功の通知を登録する。
+
+    保存・削除などの後は `st.rerun()` で描き直すため、その場で表示した通知は残らない。
+    この関数で登録してから描き直し、表示する位置で `show_notice` を呼ぶ。
+    """
+    st.session_state[key] = message
+
+
+def show_notice(key: str, *, toast: bool = False) -> bool:
+    """`set_notice` で登録した通知を表示し、次の描画で繰り返さないよう消す。
+
+    Args:
+        key: `set_notice` に渡したキー。
+        toast: 同じ内容を画面の隅にトーストでも表示する。操作したボタンの位置のまま描き直すため、
+            通知の表示位置がスクロールで画面外になりやすい場合に使う。
+
+    Returns:
+        通知を表示した場合は True。
+    """
+    message: str | None = st.session_state.pop(key, None)
+    if message is None:
+        return False
+
+    st.success(message)
+    if toast:
+        st.toast(message, duration="long")
+
+    return True
+
+
 def reset_selection_if_changed(table_key: str, ids_key: str, ids: list[int]) -> None:
     """表の行の並びが前回の表示から変わっていたら、表の行選択を解除する。表を描く前に呼ぶ。
 

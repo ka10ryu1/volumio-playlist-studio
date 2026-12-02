@@ -172,7 +172,10 @@ def test_genre_shortcut_applies_before_first_generation(demo: sqlite3.Connection
     assert not draft_rows(at)
     click(at, "ジャンル条件に反映")
     assert not draft_rows(at)
+    notice = "ジャンル条件を反映しました。「プレイリストを生成」で曲を選び直せます。"
+    assert notice in [s.value for s in at.success]
     at.selectbox(key="pl_mood").set_value(Mood.OMAKASE).run()
+    assert notice not in [s.value for s in at.success]
     click(at, "プレイリストを生成")
     rows = draft_rows(at)
     assert rows

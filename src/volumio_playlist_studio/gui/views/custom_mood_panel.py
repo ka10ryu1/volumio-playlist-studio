@@ -11,7 +11,7 @@ import streamlit as st
 from volumio_playlist_studio.config import is_typesafe_api_key_set
 from volumio_playlist_studio.custom_mood import MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH
 from volumio_playlist_studio.gui.context import PageContext, running_job, start_job
-from volumio_playlist_studio.gui.widgets import reset_selection_if_changed
+from volumio_playlist_studio.gui.widgets import reset_selection_if_changed, set_notice, show_notice
 from volumio_playlist_studio.models import ATTRIBUTE_LABELS, CustomMood
 from volumio_playlist_studio.mood_map import DISPLAY_SCALE
 from volumio_playlist_studio.storage.custom_moods import delete_custom_mood
@@ -26,7 +26,7 @@ _NAME_KEY = "cm_name"
 _DESCRIPTION_KEY = "cm_description"
 _TABLE_KEY = "cm_table"
 _LISTED_IDS_KEY = "cm_table_ids"
-_DELETED_NAMES_KEY = "cm_deleted_names"
+_DELETED_NOTICE_KEY = "cm_deleted_notice"
 
 
 def render(ctx: PageContext, custom_moods: list[CustomMood]) -> None:
@@ -64,9 +64,7 @@ def _create_form(ctx: PageContext) -> None:
 
 def _saved_moods(ctx: PageContext, custom_moods: list[CustomMood]) -> None:
     st.subheader("作成済みの雰囲気")
-    deleted_names: list[str] | None = st.session_state.pop(_DELETED_NAMES_KEY, None)
-    if deleted_names:
-        st.success(f"{_quoted(deleted_names)}を削除しました。")
+    show_notice(_DELETED_NOTICE_KEY)
 
     if not custom_moods:
         st.caption("作成した雰囲気はありません。")
@@ -148,7 +146,7 @@ def _delete(ctx: PageContext, moods: list[CustomMood]) -> None:
         return
 
     logger.info("custom_moods_deleted: ids=%s", ",".join(str(m.id) for m in moods))
-    st.session_state[_DELETED_NAMES_KEY] = [m.name for m in moods]
+    set_notice(_DELETED_NOTICE_KEY, f"{_quoted([m.name for m in moods])}を削除しました。")
     # 削除後の一覧で、別の行が選ばれたままにならないようにする
     st.session_state.pop(_TABLE_KEY, None)
     st.rerun()
