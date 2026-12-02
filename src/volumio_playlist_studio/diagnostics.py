@@ -37,7 +37,7 @@ from volumio_playlist_studio.models import (
     TitleSource,
     Track,
 )
-from volumio_playlist_studio.mood_bias_report import mood_bias_section
+from volumio_playlist_studio.mood_bias_report import mood_bias_section, version_error_section
 from volumio_playlist_studio.sample_data import DEMO_LIBRARY_ROOT
 from volumio_playlist_studio.storage import analysis as analysis_store
 from volumio_playlist_studio.storage import settings_store
@@ -113,6 +113,7 @@ def build_report(conn: sqlite3.Connection, context: ReportContext) -> str:
         _volumio_section(conn, context.volumio_host, tracks),
         _jev_section(conn, root, rules, jev),
         mood_bias_section(labels, rules, jev, analysis_store.load_features(conn, list(labels))),
+        version_error_section(labels, rules, _jev_versions(conn, track_ids)),
         _unknown_genre_section(tracks, rules, jev, settings_store.get_jev_settings(conn)),
     ):
         lines += ["", *section]
@@ -307,6 +308,12 @@ def _jev_section(
         ]
 
     return [*lines, *_usage_table(conn)]
+
+
+def _jev_versions(conn: sqlite3.Connection, track_ids: set[int]) -> dict[str, dict[int, ClassificationResult]]:
+    """保存済みの Jev の結果を、質問のバージョンごとに返す。"""
+    versions = [version for engine, version, _ in analysis_store.classification_versions(conn) if engine == JEV_ENGINE]
+    return {v: _results(analysis_store.load_classifications(conn, JEV_ENGINE, v), track_ids) for v in versions}
 
 
 def _results(

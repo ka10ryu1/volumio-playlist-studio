@@ -6,6 +6,7 @@
 #49 では、人手の属性評価からもムードの正解を再現できなかったため（#77）、改善の指標を属性の誤差にしている。
 """
 
+import re
 from collections import Counter
 from collections.abc import Iterable
 
@@ -28,6 +29,7 @@ from volumio_playlist_studio.storage.evaluations import EvaluationLabel, Split, 
 _INTERCHANGEABLE_MOODS = frozenset({Mood.RELAX, Mood.CALM_NIGHT})
 _HELD_MOOD_LABEL = "判定保留"
 _NOT_ANALYZED_LABEL = "未解析"
+_SPLIT_LABELS = {Split.TUNING: "調整用", Split.HOLDOUT: "検証用"}
 
 
 def mood_bias_section(
@@ -126,6 +128,70 @@ def mood_bias_section(
     return lines
 
 
+def version_error_section(
+    labels: dict[int, EvaluationLabel],
+    rules: dict[int, ClassificationResult],
+    jev_versions: dict[str, dict[int, ClassificationResult]],
+) -> list[str]:
+    """Jev の質問のバージョンごとに、人手の属性評価とのずれを調整用・検証用に分けて比べる（#49）。
+
+    質問を直した効果を、直す前のバージョンと同じ曲で比べるための集計。検証用の曲は、質問を直した後に採否を
+    判断するためにだけ使う。この結果を見て質問を直し直すと検証用の意味がなくなる（docs/evaluation.md の
+    「過学習を防ぐ」）。
+
+    Args:
+        labels: 楽曲 ID ごとの人手評価。
+        rules: 楽曲 ID ごとの、現在のバージョンのルールベースの結果。
+        jev_versions: 質問のバージョンごとの、楽曲 ID ごとの Jev の結果。
+    """
+    versions = sorted(jev_versions, key=_natural_key)
+    lines = [
+        "### Jev の質問のバージョンごとの属性の誤差（人手の評価との比較）",
+        "",
+        "- 値はずれの平均（平均絶対誤差、比べた曲数）。人手の 5 段階評価を 0〜1 に換算して曲ごとに比べ、"
+        "判定保留・未判定の値は除く。ずれの平均はプラスなら人手より高い",
+        "- 検証用の曲は、質問を直した後に採否を判断するためにだけ使う。この結果を見て質問を直し直さない",
+    ]
+    for split in Split:
+        rated = {i: label for i, label in labels.items() if label.split == split and label.ratings}
+        name = _SPLIT_LABELS[split]
+        if not rated:
+            lines += ["", f"{name}: 属性の評価がある曲なし（精度評価で属性の評価を入力すると集計する）"]
+            continue
+
+        judged = "、".join(f"{v} {sum(1 for i in rated if i in jev_versions[v])} 曲" for v in versions)
+        lines += [
+            "",
+            f"{name}（属性の評価がある {len(rated)} 曲。Jev で判定済み: {judged or 'なし'}）:",
+            "",
+            "| 属性 | " + " | ".join([*(f"Jev {v}" for v in versions), "ルールベース"]) + " |",
+            "|---|" + "---:|" * (len(versions) + 1),
+        ]
+        for attribute in Attribute:
+            cells = [_error_cell(_signed_errors(rated, jev_versions[v], attribute)) for v in versions]
+            cells.append(_error_cell(_signed_errors(rated, rules, attribute)))
+            lines.append(f"| {ATTRIBUTE_LABELS[attribute]} | " + " | ".join(cells) + " |")
+
+    return lines
+
+
+def _natural_key(version: str) -> list[int | str]:
+    """バージョン名の数字を数値として並べる（例: jev-questions-2 を jev-questions-10 より前にする）。"""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", version)]
+
+
+def _error_cell(errors: list[float]) -> str:
+    if not errors:
+        return "-"
+
+    return f"{_signed(sum(errors) / len(errors))}（{_mean(abs(e) for e in errors)}、{len(errors)} 曲）"
+
+
+def _signed(value: float) -> str:
+    """符号付きで小数 2 桁にする。丸めて 0 になる負の値は +0.00 にする。"""
+    return f"{round(value, 2) + 0.0:+.2f}"
+
+
 def _attribute_error_table(
     rated: dict[int, EvaluationLabel],
     rules: dict[int, ClassificationResult],
@@ -141,7 +207,7 @@ def _attribute_error_table(
         for results in (jev, rules):
             errors = _signed_errors(rated, results, attribute)
             mean_abs = _mean(abs(e) for e in errors)
-            signed = f"{round(sum(errors) / len(errors), 2) + 0.0:+.2f}" if errors else "-"
+            signed = _signed(sum(errors) / len(errors)) if errors else "-"
             cells += [str(len(errors)), signed, mean_abs]
 
         lines.append(f"| {ATTRIBUTE_LABELS[attribute]} | " + " | ".join(cells) + " |")
