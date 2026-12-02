@@ -2,6 +2,7 @@
 
 import sqlite3
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -123,6 +124,40 @@ def test_saving_with_all_tracks_shown_keeps_selected_track(demo: sqlite3.Connect
     assert _selected_track(at) == track_id
     assert load_labels(demo)[track_id].is_evaluated
     assert any("評価済み 1 曲・未評価 39 曲" in m.value for m in at.markdown)
+
+
+def test_track_options_show_split_and_rating_count(demo: sqlite3.Connection) -> None:
+    at = run_view("evaluation_page")
+    click(at, "無作為に選んで追加")
+    next(c for c in at.checkbox if c.label == "未評価の曲だけ表示").uncheck().run()
+    labels = load_labels(demo)
+    track_id = next(i for i, lb in labels.items() if lb.split == Split.HOLDOUT)
+    with transaction(demo):
+        label = EvaluationLabel(track_id, Split.HOLDOUT, mood_verdict=Verdict.PENDING)
+        save_label(demo, replace(label, ratings={Attribute.ENERGY: 1, Attribute.PARTY: 2}))
+
+    at.run()
+    selectbox = next(s for s in at.selectbox if s.label == "曲")
+    options = dict(zip(list(labels), selectbox.options, strict=True))
+
+    # 評価済みの曲は、属性の評価を途中まで入力した数が分かる
+    assert options[track_id].startswith("✓ ")
+    assert options[track_id].endswith("（検証用・属性 2/7）")
+    # 属性の評価がない曲は 0/7。用途は追加時に決まったものを出す
+    for i, lb in labels.items():
+        if i != track_id:
+            split = "調整用" if lb.split == Split.TUNING else "検証用"
+            assert options[i].endswith(f"（{split}・属性 0/7）")
+            assert not options[i].startswith("✓ ")
+
+    # 属性の評価を保存すると、表示名の入力数も変わる
+    selectbox.set_value(track_id).run()
+    next(r for r in at.radio if r.label == "ジャンルの判定は").set_value(Verdict.PENDING)
+    next(s for s in at.select_slider if s.label == "リラックス度").set_value(4)
+    click(at, "評価を保存")
+    assert load_labels(demo)[track_id].ratings == {Attribute.ENERGY: 1, Attribute.PARTY: 2, Attribute.RELAXATION: 4}
+    selected = next(s for s in at.selectbox if s.label == "曲")
+    assert selected.options[list(labels).index(track_id)].endswith("（検証用・属性 3/7）")
 
 
 def test_failed_add_shows_error(demo: sqlite3.Connection) -> None:
@@ -333,9 +368,9 @@ def test_saving_last_track_shows_completion(app_db: sqlite3.Connection, playable
     click(at, "評価済みの曲を見直す")
     assert not next(c for c in at.checkbox if c.label == "未評価の曲だけ表示").value
     assert next(s for s in at.selectbox if s.label == "曲").options == [
-        "✓ 再生できる曲 — 歌手（調整用）",
-        "✓ 消えた曲 — 歌手（調整用）",
-        "✓ 未対応 — 歌手（調整用）",
+        "✓ 再生できる曲 — 歌手（調整用・属性 0/7）",
+        "✓ 消えた曲 — 歌手（調整用・属性 0/7）",
+        "✓ 未対応 — 歌手（調整用・属性 0/7）",
     ]
     assert not any(b.label == "評価済みの曲を見直す" for b in at.button)
     assert _open_tab(at) == "評価入力"
