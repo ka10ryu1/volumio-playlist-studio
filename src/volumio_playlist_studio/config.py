@@ -21,9 +21,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # 評価データがどのバージョンの結果に対するものかを追跡するために、DB の各結果に記録する。
 ANALYSIS_VERSION = "features-1"
 RULE_VERSION = "rules-4"
-JEV_QUESTION_VERSION = "jev-questions-1"
+JEV_QUESTION_VERSION = "jev-questions-2"
 # 自由記述の雰囲気の質問定義のバージョン。曲の質問とは別に管理し、更新しても曲の再判定の対象にはしない
-JEV_MOOD_QUESTION_VERSION = "jev-mood-questions-1"
+JEV_MOOD_QUESTION_VERSION = "jev-mood-questions-2"
 # アルバム単位の判定（子供向けか）の質問定義のバージョン。曲の質問とは別に管理し、更新しても曲の再判定の対象にはしない
 JEV_ALBUM_QUESTION_VERSION = "jev-album-questions-1"
 
