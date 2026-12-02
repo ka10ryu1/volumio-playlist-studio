@@ -168,9 +168,7 @@ def _labeling_section(ctx: PageContext, tracks: dict[int, Track], labels: dict[i
     track_id = st.selectbox(
         "曲",
         ids,
-        format_func=lambda i: (
-            f"{'✓ ' if labels[i].is_evaluated else ''}{track_label(tracks[i])}（{_SPLIT_LABELS[labels[i].split]}）"
-        ),
+        format_func=lambda i: _track_option(tracks[i], labels[i]),
         # 一覧から選ぶだけなので文字入力を受け付けず、スマートフォンでキーボードを出さない
         filter_mode=None,
         # 保存して表示名に ✓ が付いても選択中の曲を保つ。一覧から外れた場合（未評価の曲だけ表示）は先頭の曲に進む
@@ -193,6 +191,16 @@ def _labeling_section(ctx: PageContext, tracks: dict[int, Track], labels: dict[i
             classification_details(None if stored is None else stored.result)
 
     _label_form(ctx, tracks[track_id], labels, stored, only_pending)
+
+
+def _track_option(track: Track, label: EvaluationLabel) -> str:
+    """曲の一覧の表示名。評価済みの印、用途、属性の評価の入力数を付ける。
+
+    属性の評価は任意で、ジャンル・ムードを評価済みの曲にも後から入力することがあるため、
+    未入力や途中までの曲を一覧から探せるよう、入力数を出す（#49）。
+    """
+    mark = "✓ " if label.is_evaluated else ""
+    return f"{mark}{track_label(track)}（{_SPLIT_LABELS[label.split]}・属性 {len(label.ratings)}/{len(Attribute)}）"
 
 
 def _completion_notice(total: int, only_pending: bool) -> None:
