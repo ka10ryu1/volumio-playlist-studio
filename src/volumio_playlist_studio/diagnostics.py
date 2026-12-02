@@ -112,7 +112,7 @@ def build_report(conn: sqlite3.Connection, context: ReportContext) -> str:
         _tag_section(tracks),
         _volumio_section(conn, context.volumio_host, tracks),
         _jev_section(conn, root, rules, jev),
-        mood_bias_section(labels, rules, jev),
+        mood_bias_section(labels, rules, jev, analysis_store.load_features(conn, list(labels))),
         _unknown_genre_section(tracks, rules, jev, settings_store.get_jev_settings(conn)),
     ):
         lines += ["", *section]

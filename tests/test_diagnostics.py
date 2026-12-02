@@ -18,6 +18,7 @@ from volumio_playlist_studio.config import (
 from volumio_playlist_studio.diagnostics import ReportContext, build_report, git_revision
 from volumio_playlist_studio.models import (
     Attribute,
+    AudioFeatures,
     ClassificationResult,
     Genre,
     Mood,
@@ -596,6 +597,132 @@ def test_mood_bias_without_rule_results(db: sqlite3.Connection, make_classificat
     # ルールベースの値がない曲は「-」
     assert "| 集中・作業 → 元気 | 1 | - / - | - / - | 0.50 / - | - / - |" in report
     assert "| 集中・作業 → 元気 | 1 | - / - / - | 0.75 / - / - |" in report
+
+
+# 区分がすべて最も高い側になる特徴量（CALM はすべて低い側）
+LOUD = replace(
+    CALM,
+    tempo_bpm=150.0,
+    tempo_variation=0.2,
+    rms_mean_db=-8.0,
+    loudness_variation_db=6.0,
+    spectral_centroid_mean_hz=3000.0,
+    onset_rate_per_sec=5.0,
+    zero_crossing_rate_mean=0.2,
+)
+
+
+@pytest.fixture
+def rated_attributes(db: sqlite3.Connection, make_classification: ClassificationFactory) -> sqlite3.Connection:
+    """人手で属性を評価した曲の、ずれを手で計算できる架空のライブラリ。"""
+    # (人手のムードの評価, 属性の評価, Jev の属性, ルールベースの属性, 特徴量, 用途)。属性の None は判定保留、
+    # 結果・特徴量の None は未判定・未解析
+    rows: list[
+        tuple[
+            Verdict,
+            dict[Attribute, int],
+            dict[str, float | None],
+            dict[str, float | None] | None,
+            AudioFeatures | None,
+            Split,
+        ]
+    ] = [
+        (
+            Verdict.CORRECT,
+            {Attribute.ENERGY: 1, Attribute.RELAXATION: 5},
+            {"energy": 1.0, "relaxation": 0.25},
+            {"energy": 0.5, "relaxation": 0.5},
+            CALM,
+            Split.TUNING,
+        ),
+        # Jev が判定保留にした属性は比べない
+        (
+            Verdict.CORRECT,
+            {Attribute.ENERGY: 1, Attribute.PARTY: 1},
+            {"energy": 0.5, "party": None},
+            {"energy": 0.0, "party": 0.5},
+            LOUD,
+            Split.TUNING,
+        ),
+        # ルールベースで未判定・未解析の曲
+        (Verdict.CORRECT, {Attribute.ENERGY: 5}, {"energy": 1.0}, None, None, Split.TUNING),
+        # 属性の評価は、ムードを判断できないとした曲でも比べる
+        (Verdict.PENDING, {Attribute.ENERGY: 3}, {"energy": 0.0}, {"energy": 0.5}, CALM, Split.TUNING),
+        # 属性を評価していない曲と、検証用の曲は数えない
+        (Verdict.CORRECT, {}, {"energy": 1.0}, {"energy": 1.0}, LOUD, Split.TUNING),
+        (Verdict.CORRECT, {Attribute.ENERGY: 1}, {"energy": 1.0}, {"energy": 1.0}, LOUD, Split.HOLDOUT),
+    ]
+    with transaction(db):
+        for i, (verdict, ratings, jev_values, rule_values, features, split) in enumerate(rows):
+            track_id = upsert_track(db, ROOT, _meta(f"秘密の歌手/{i:02}.flac"), None)
+            label = _mood_label(track_id, verdict, None if verdict == Verdict.PENDING else Mood.FOCUS, split)
+            _evaluate(db, replace(label, ratings=ratings))
+            jev_result = make_classification(engine="jev", **jev_values)
+            save_classification(db, track_id, replace(jev_result, engine_version=JEV_QUESTION_VERSION))
+            if rule_values is not None:
+                rule_result = make_classification(**rule_values)
+                save_classification(db, track_id, replace(rule_result, engine_version=RULE_VERSION))
+
+            if features is not None:
+                track = get_track(db, track_id)
+                assert track is not None
+                save_features(db, track, features, FeatureRun(AnalysisParams(), ANALYSIS_VERSION, 1.0))
+
+    return db
+
+
+def test_report_compares_attributes_with_human_ratings(rated_attributes: sqlite3.Connection) -> None:
+    report = _report(rated_attributes, host=None)
+    section = _between(report, "### Jev のムードの偏り", "### ジャンルが不明の内訳")
+
+    assert "属性ごとの人手の評価とのずれ（属性の評価がある調整用の 4 曲。" in section
+    # 人手の 1・3・5 は 0・0.5・1。Jev のエネルギー感のずれは +1.0、+0.5、0.0、-0.5
+    error_table = _between(section, "| 属性 |", "\n\n")
+    assert error_table == (
+        "| 属性 | Jev の曲数 | Jev のずれの平均 | Jev の平均絶対誤差 "
+        "| ルールベースの曲数 | ルールベースのずれの平均 | ルールベースの平均絶対誤差 |\n"
+        "|---|---:|---:|---:|---:|---:|---:|\n"
+        "| リラックス度 | 1 | -0.75 | 0.75 | 1 | -0.50 | 0.50 |\n"
+        "| エネルギー感 | 4 | +0.25 | 0.50 | 3 | +0.17 | 0.17 |\n"
+        "| 明るさ | 0 | - | - | 0 | - | - |\n"
+        "| 穏やかさ | 0 | - | - | 0 | - | - |\n"
+        "| 作業BGM適性 | 0 | - | - | 0 | - | - |\n"
+        "| パーティー・運動向け | 0 | - | - | 1 | +0.50 | 0.50 |\n"
+        "| 夜のBGM適性 | 0 | - | - | 0 | - | - |"
+    )
+
+    # 区分は低い順に並べ、括弧内の説明は省く。評価のない段階（2・4）の行は出さない
+    descriptor_table = _between(section, "| 人手のエネルギー感 |", "\n\n")
+    assert descriptor_table == (
+        "| 人手のエネルギー感 | 曲数 | エネルギー感 | tempo | tempo_stability | loudness | dynamics | timbre "
+        "| rhythmic_density | noisiness |\n"
+        "|---:|---:|---:|---|---|---|---|---|---|---|\n"
+        "| 1 | 2 | 0.75 / 0.25 | very slow 1、very fast 1 | stable tempo 1、tempo changes between sections 1 "
+        "| quiet 1、very loud 1 | steady loudness throughout 1、large loudness variation between quiet and loud "
+        "sections 1 | dark or warm 1、bright or sharp 1 | sparse 1、very dense 1 "
+        "| smooth, tonal sound 1、noisy or percussive sound 1 |\n"
+        "| 3 | 1 | 0.00 / 0.50 | very slow 1 | stable tempo 1 | quiet 1 | steady loudness throughout 1 "
+        "| dark or warm 1 | sparse 1 | smooth, tonal sound 1 |\n"
+        "| 5 | 1 | 1.00 / - | 未解析 1 | 未解析 1 | 未解析 1 | 未解析 1 | 未解析 1 | 未解析 1 | 未解析 1 |"
+    )
+    for secret in SECRETS:
+        assert secret not in report
+
+
+def test_attribute_comparison_excludes_holdout_ratings(
+    db: sqlite3.Connection, make_classification: ClassificationFactory
+) -> None:
+    with transaction(db):
+        track_id = upsert_track(db, ROOT, _meta("秘密の歌手/01.flac"), None)
+        label = _mood_label(track_id, Verdict.CORRECT, Mood.FOCUS, Split.HOLDOUT)
+        _evaluate(db, replace(label, ratings={Attribute.ENERGY: 1}))
+        jev_result = make_classification(engine="jev", energy=1.0)
+        save_classification(db, track_id, replace(jev_result, engine_version=JEV_QUESTION_VERSION))
+
+    report = _report(db, host=None)
+
+    assert "属性ごとの人手の評価とのずれ" not in report
+    assert "人手のエネルギー感の評価ごと" not in report
 
 
 def test_report_does_not_contain_names_paths_host_or_error_messages(library: sqlite3.Connection) -> None:

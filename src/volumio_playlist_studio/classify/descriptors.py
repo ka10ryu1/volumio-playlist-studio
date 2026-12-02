@@ -53,6 +53,23 @@ _TEMPO_STABILITY: _Buckets = (
 )
 
 
+# describe() が返す項目と、その区分の表現（低い順）。確認用レポートで区分ごとに数えるときの並び順に使う
+_BUCKETS_BY_NAME: dict[str, _Buckets] = {
+    "tempo": _TEMPO,
+    "tempo_stability": _TEMPO_STABILITY,
+    "loudness": _LOUDNESS,
+    "dynamics": _DYNAMICS,
+    "timbre": _TIMBRE,
+    "rhythmic_density": _RHYTHMIC_DENSITY,
+    "noisiness": _NOISINESS,
+}
+
+
+def descriptor_levels() -> dict[str, list[str]]:
+    """describe() が返す項目ごとの、区分の表現の一覧（低い順）。項目の順は describe() と同じ。"""
+    return {name: [label for _, label in buckets] for name, buckets in _BUCKETS_BY_NAME.items()}
+
+
 def bucket(value: float, buckets: _Buckets) -> str:
     """値を区分の表現に変換する。"""
     for upper, label in buckets:

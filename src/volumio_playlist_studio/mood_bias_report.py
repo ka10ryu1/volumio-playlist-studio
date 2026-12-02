@@ -2,34 +2,53 @@
 
 人手でムードの正解や属性の評価を入力した曲について、Jev とルールベースの判定を比べる。
 曲を特定できないよう、件数と平均だけを出す。
+
+#49 では、人手の属性評価からもムードの正解を再現できなかったため（#77）、改善の指標を属性の誤差にしている。
 """
 
 from collections import Counter
 from collections.abc import Iterable
 
 from volumio_playlist_studio.classify.base import MOOD_COMPONENTS, mood_scores
+from volumio_playlist_studio.classify.descriptors import describe, descriptor_levels
 from volumio_playlist_studio.classify.jev import ATTRIBUTE_QUESTIONS
+from volumio_playlist_studio.config import RATING_MAX, RATING_MIN
 from volumio_playlist_studio.evaluation import rating_to_unit
-from volumio_playlist_studio.models import ATTRIBUTE_LABELS, MOOD_LABELS, Attribute, ClassificationResult, Mood
+from volumio_playlist_studio.models import (
+    ATTRIBUTE_LABELS,
+    MOOD_LABELS,
+    Attribute,
+    AudioFeatures,
+    ClassificationResult,
+    Mood,
+)
 from volumio_playlist_studio.storage.evaluations import EvaluationLabel, Split, Verdict
 
 # 人でも区別に迷うため、取り違えても誤りとして数えないムードの組（#36 の評価での判断）
 _INTERCHANGEABLE_MOODS = frozenset({Mood.RELAX, Mood.CALM_NIGHT})
 _HELD_MOOD_LABEL = "判定保留"
+_NOT_ANALYZED_LABEL = "未解析"
 
 
 def mood_bias_section(
     labels: dict[int, EvaluationLabel],
     rules: dict[int, ClassificationResult],
     jev: dict[int, ClassificationResult],
+    features: dict[int, AudioFeatures],
 ) -> list[str]:
-    """人手でムードの正解を入力した曲について、Jev とルールベースのムード・属性を比べる（#49）。
+    """人手の評価を入力した曲について、Jev とルールベースのムード・属性を比べる（#49）。
 
-    Jev のムードの誤りが、どの属性のどの段階に偏っているかを確かめるための集計。保存済みの結果だけを使い、
-    Jev には問い合わせない。曲を特定できないよう、正解と判定の組ごとの件数と平均だけを出す。
+    Jev のムードや属性が、人手の評価からどちらにずれているか、どの属性のどの段階に偏っているかを確かめるための集計。
+    保存済みの結果だけを使い、Jev には問い合わせない。曲を特定できないよう、件数と平均だけを出す。
 
     質問や閾値を直す材料にするため、調整用の曲だけを対象にする。検証用の曲は、直した後の独立した確認に残す
     （docs/evaluation.md の「過学習を防ぐ」）。
+
+    Args:
+        labels: 楽曲 ID ごとの人手評価。
+        rules: 楽曲 ID ごとの、現在のバージョンのルールベースの結果。
+        jev: 楽曲 ID ごとの、現在の質問のバージョンの Jev の結果。
+        features: 楽曲 ID ごとの音響特徴量。Jev に送った区分を作り直すために使う。
     """
     labeled = [label for label in labels.values() if _mood_truth(label) is not None]
     truths = {
@@ -43,15 +62,33 @@ def mood_bias_section(
         f"- ムードの正解がある調整用の曲: {len(truths)} 曲（人でも判断できないとした曲を除く）。"
         f"検証用の {len(labeled) - len(truths)} 曲は、質問や閾値を直した後の確認に残すため含めない",
     ]
+    if truths:
+        lines += [
+            "- 現在のバージョンの判定結果と比べる（評価したときに表示していた判定とは異なる場合がある）。"
+            "リラックスと穏やかな夜の取り違えは、人でも区別に迷うため誤りに含めない",
+            _mood_accuracy_line("Jev", truths, jev),
+            _mood_accuracy_line("ルールベース", truths, rules),
+        ]
+
+    rated = {track_id: label for track_id, label in labels.items() if label.split == Split.TUNING and label.ratings}
+    if rated:
+        lines += [
+            "",
+            f"属性ごとの人手の評価とのずれ（属性の評価がある調整用の {len(rated)} 曲。"
+            "人手の 5 段階評価を 0〜1 に換算して曲ごとに比べ、判定保留・未判定・未入力の値は除く。"
+            "ずれの平均はプラスなら人手より高い）:",
+            "",
+            *_attribute_error_table(rated, rules, jev),
+            "",
+            "人手のエネルギー感の評価ごとの、Jev に送った音響特徴量の区分の曲数（属性の評価がある調整用の曲。"
+            "区分は現在の解析結果から作り直したもの。エネルギー感は Jev / ルールベースの平均）:",
+            "",
+            *_descriptor_table(rated, rules, jev, features),
+        ]
+
     if not truths:
         return lines
 
-    lines += [
-        "- 現在のバージョンの判定結果と比べる（評価したときに表示していた判定とは異なる場合がある）。"
-        "リラックスと穏やかな夜の取り違えは、人でも区別に迷うため誤りに含めない",
-        _mood_accuracy_line("Jev", truths, jev),
-        _mood_accuracy_line("ルールベース", truths, rules),
-    ]
     groups = _mood_groups(truths, jev)
     if not groups:
         return lines
@@ -87,6 +124,90 @@ def mood_bias_section(
         ]
 
     return lines
+
+
+def _attribute_error_table(
+    rated: dict[int, EvaluationLabel],
+    rules: dict[int, ClassificationResult],
+    jev: dict[int, ClassificationResult],
+) -> list[str]:
+    lines = [
+        "| 属性 | Jev の曲数 | Jev のずれの平均 | Jev の平均絶対誤差 "
+        "| ルールベースの曲数 | ルールベースのずれの平均 | ルールベースの平均絶対誤差 |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for attribute in Attribute:
+        cells = []
+        for results in (jev, rules):
+            errors = _signed_errors(rated, results, attribute)
+            mean_abs = _mean(abs(e) for e in errors)
+            signed = f"{round(sum(errors) / len(errors), 2) + 0.0:+.2f}" if errors else "-"
+            cells += [str(len(errors)), signed, mean_abs]
+
+        lines.append(f"| {ATTRIBUTE_LABELS[attribute]} | " + " | ".join(cells) + " |")
+
+    return lines
+
+
+def _signed_errors(
+    rated: dict[int, EvaluationLabel], results: dict[int, ClassificationResult], attribute: Attribute
+) -> list[float]:
+    """判定の値から人手の評価（0〜1 に換算）を引いた値。どちらかがない曲は除く。"""
+    errors = []
+    for track_id, label in rated.items():
+        rating = label.ratings.get(attribute)
+        result = results.get(track_id)
+        value = None if result is None else result.attribute_value(attribute)
+        if rating is not None and value is not None:
+            errors.append(value - rating_to_unit(rating))
+
+    return errors
+
+
+def _descriptor_table(
+    rated: dict[int, EvaluationLabel],
+    rules: dict[int, ClassificationResult],
+    jev: dict[int, ClassificationResult],
+    features: dict[int, AudioFeatures],
+) -> list[str]:
+    """人手のエネルギー感の評価ごとに、Jev に送った音響特徴量の区分を数える。
+
+    静かな曲を Jev が静かだと受け取れているかを確かめるため、区分ごとの曲数を低い順に並べる。
+    区分の表現は括弧内の説明を省いて短くする。
+    """
+    levels = descriptor_levels()
+    lines = [
+        "| 人手のエネルギー感 | 曲数 | エネルギー感 | " + " | ".join(levels) + " |",
+        "|---:|---:|---:|" + "---|" * len(levels),
+    ]
+    for rating in range(RATING_MIN, RATING_MAX + 1):
+        ids = [i for i, label in rated.items() if label.ratings.get(Attribute.ENERGY) == rating]
+        if not ids:
+            continue
+
+        energy = (
+            f"{_mean(jev[i].attribute_value(Attribute.ENERGY) for i in ids if i in jev)} / "
+            f"{_mean(rules[i].attribute_value(Attribute.ENERGY) for i in ids if i in rules)}"
+        )
+        described = [describe(features[i]) for i in ids if i in features]
+        not_analyzed = len(ids) - len(described)
+        cells = []
+        for name, order in levels.items():
+            counts = Counter(d[name] for d in described)
+            parts = [f"{_short(level)} {counts[level]}" for level in order if counts[level]]
+            if not_analyzed:
+                parts.append(f"{_NOT_ANALYZED_LABEL} {not_analyzed}")
+
+            cells.append("、".join(parts))
+
+        lines.append(f"| {rating} | {len(ids)} | {energy} | " + " | ".join(cells) + " |")
+
+    return lines
+
+
+def _short(level: str) -> str:
+    """区分の表現から括弧内の説明を除く（例: 「slow (70-95 BPM)」→「slow」）。"""
+    return level.split(" (", 1)[0]
 
 
 def _mood_truth(label: EvaluationLabel) -> Mood | None:
