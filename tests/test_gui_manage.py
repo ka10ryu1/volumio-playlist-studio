@@ -3,6 +3,7 @@
 Volumio はモッククライアントを使い、自由記述の雰囲気を作るボタンは押さない（実際の外部サービスとは通信しない）。
 """
 
+import logging
 import sqlite3
 
 import pytest
@@ -55,19 +56,28 @@ def test_manage_page_without_playlists_explains(demo: sqlite3.Connection) -> Non
     assert any("作成した雰囲気はありません" in c.value for c in at.caption)
 
 
-def test_manage_page_lists_playlists_newest_first(demo: sqlite3.Connection) -> None:
+def test_manage_page_lists_playlists_newest_first(demo: sqlite3.Connection, caplog: pytest.LogCaptureFixture) -> None:
     first = save_demo_playlist(demo, "朝の曲", track_count=2)
     save_demo_playlist(demo, "夜の曲", track_count=4)
     with transaction(demo):
         set_feedback(demo, first, 4, set())
 
-    at = run_view("manage_page")
+    # Streamlit のロガーはルートへ伝播しないため、表の変換のログを直接受け取る
+    arrow_logger = logging.getLogger("streamlit.dataframe_util")
+    arrow_logger.addHandler(caplog.handler)
+    try:
+        at = run_view("manage_page")
+    finally:
+        arrow_logger.removeHandler(caplog.handler)
+
+    # 満足度の未入力と入力済みが混在しても、列の型がそろっていて変換をやり直さない（#75）
+    assert not [r for r in caplog.records if "Serialization of dataframe to Arrow table" in r.getMessage()]
 
     table = at.dataframe[0].value
     assert table["名前"].tolist() == ["夜の曲", "朝の曲"]
     assert table["曲数"].tolist() == [4, 2]
     assert table["合計時間"].tolist() == ["12:00", "6:00"]
-    assert table["満足度"].astype(str).tolist() == ["-", "4"]
+    assert table["満足度"].tolist() == ["-", "4"]
     assert table["Volumio"].tolist() == ["未登録", "未登録"]
     # 選ぶまでは削除・登録の操作を出さない
     assert not {"選んだプレイリストを削除", "Volumio に登録"} & set(button_labels(at))
