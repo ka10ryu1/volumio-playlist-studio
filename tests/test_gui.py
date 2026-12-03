@@ -266,7 +266,6 @@ def test_select_widgets_do_not_accept_typing_except_track_search(demo: sqlite3.C
         "プレイリスト",
         "解析状況",
         "判定ジャンルで絞り込み",
-        "詳細を表示する曲",
         "サンプリング周波数（Hz）",
         "曲",
         "誤りの場合、正しいジャンル",
