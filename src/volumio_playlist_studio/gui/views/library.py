@@ -18,7 +18,6 @@ from volumio_playlist_studio.gui.widgets import (
     mood_label,
     music_folder_form,
     page_title,
-    track_label,
 )
 from volumio_playlist_studio.models import ClassificationResult, Track
 from volumio_playlist_studio.storage import analysis as analysis_store
@@ -32,6 +31,11 @@ _JEV_TARGET_LABELS: dict[Split | None, str] = {
     Split.TUNING: "精度評価の調整用の曲だけ",
     Split.HOLDOUT: "精度評価の検証用の曲だけ",
 }
+# 楽曲一覧の表と、その表に前回表示した曲の ID の並び・音楽フォルダ。表の行選択は行番号で返るため、
+# ID の並びと合わせて曲を特定する
+_TABLE_KEY = "library-table"
+_LISTED_IDS_KEY = "library-listed-ids"
+_LISTED_ROOT_KEY = "library-listed-root"
 
 
 def render(ctx: PageContext) -> None:
@@ -136,6 +140,7 @@ def _matches(track: Track, query: str) -> bool:
 def _track_table(ctx: PageContext, tracks: list[Track]) -> None:
     st.subheader(f"楽曲一覧（{len(tracks)} 曲）")
     if not tracks:
+        _sync_selection(ctx.library_root, [], [])
         st.info("登録されている曲がありません。「スキャン（追加・更新を反映）」で音楽フォルダの曲を登録してください。")
         return
 
@@ -181,6 +186,7 @@ def _track_table(ctx: PageContext, tracks: list[Track]) -> None:
         )
     ]
     st.caption(f"{len(shown)} / {len(tracks)} 曲を表示")
+    selected_id = _sync_selection(ctx.library_root, [t.id for t in tracks], [t.id for t in shown])
     if not shown:
         st.info("条件に合う曲がありません。検索語や絞り込みを変更するか、「検索・絞り込みを解除」で一覧に戻れます。")
         return
@@ -204,19 +210,53 @@ def _track_table(ctx: PageContext, tracks: list[Track]) -> None:
             "曲名": st.column_config.TextColumn(width="medium"),
             "アーティスト": st.column_config.TextColumn(width="medium"),
         },
+        on_select="rerun",
+        selection_mode="single-row",
+        key=_TABLE_KEY,
     )
 
-    # 解析で曲の情報が更新されても、同じ ID の曲を選び続ける。
-    tracks_by_id = {track.id: track for track in shown}
-    selected_id = st.selectbox(
-        "詳細を表示する曲",
-        list(tracks_by_id),
-        format_func=lambda track_id: track_label(tracks_by_id[track_id]),
-        key="library-track",
-        filter_mode=None,
-    )
-    if selected_id is not None:
-        _track_detail(ctx, tracks_by_id[selected_id])
+    selected = next((track for track in shown if track.id == selected_id), None)
+    if selected is None:
+        st.info("表の左端で曲を選ぶと、ここに曲の詳細を表示します。")
+        return
+
+    _track_detail(ctx, selected)
+
+
+def _sync_selection(library_root: str | None, all_ids: list[int], shown_ids: list[int]) -> int | None:
+    """表で選んだ曲の ID を求め、今回表示する並びに合わせて表の行選択を付け直す。表を描く前に呼ぶ。
+
+    表の行選択は、前回表示した並びでの行番号（利用者が表の見出しで並べ替えても元の並びでの位置）で返る。
+    検索・絞り込みやスキャン・解析の反映で並びが変わると、同じ行番号が別の曲を指すため、
+    前回の並びで曲の ID に直してから、今回の並びでの行番号を選び直す。
+    選んでいた曲が表示されなくなった場合は選択を解除し、その理由を表示する。
+    音楽フォルダを切り替えた場合は、前のフォルダでの選択を引き継がず、案内も出さずに解除する。
+
+    Args:
+        library_root: 今回表示する音楽フォルダ。
+        all_ids: 登録されているすべての曲の ID。
+        shown_ids: 検索・絞り込みの後に表に表示する曲の ID の並び。
+
+    Returns:
+        選択中の曲の ID。未選択または選択を解除した場合は None。
+    """
+    same_library = st.session_state.get(_LISTED_ROOT_KEY) == library_root
+    listed: list[int] = st.session_state.get(_LISTED_IDS_KEY, []) if same_library else []
+    state = st.session_state.get(_TABLE_KEY)
+    rows: list[int] = [] if state is None else list(state["selection"]["rows"])
+    selected_id = listed[rows[0]] if rows and rows[0] < len(listed) else None
+    if selected_id is not None and selected_id not in shown_ids:
+        reason = "検索・絞り込みの条件から外れた" if selected_id in all_ids else "ライブラリから削除された"
+        st.info(f"選択していた曲が{reason}ため、選択を解除しました。")
+        selected_id = None
+
+    if shown_ids != listed and state is not None:
+        new_rows = [] if selected_id is None else [shown_ids.index(selected_id)]
+        st.session_state[_TABLE_KEY] = {"selection": {"rows": new_rows, "columns": []}}
+
+    st.session_state[_LISTED_IDS_KEY] = shown_ids
+    st.session_state[_LISTED_ROOT_KEY] = library_root
+    return selected_id
 
 
 def _filter_summary(query: str, state: str, genre: str) -> None:
@@ -268,6 +308,7 @@ def _track_row(track: Track, classification: ClassificationResult | None, state:
 
 def _track_detail(ctx: PageContext, track: Track) -> None:
     with st.container(border=True):
+        st.caption("選択中の曲")
         st.markdown(f"**{track.display_title}**")
         st.caption(track.rel_path)
         st.write(
