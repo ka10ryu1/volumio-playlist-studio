@@ -1,7 +1,8 @@
 """プレイリスト管理画面。保存済みのプレイリストと、自由記述で作った雰囲気を一覧で管理する。
 
 プレイリストのタブでは、表で選んだプレイリストの詳細の表示・Volumio への登録・削除を行う。
-複数選んだ場合は、まとめて削除できる。雰囲気のタブは `custom_mood_panel` に任せる。
+複数選んだ場合は、まとめて削除できる。曲目の確認を先に表示し、削除の操作は末尾の折りたたみ欄にまとめる
+（ダッシュボードから開いた場合も同じ順にする）。雰囲気のタブは `custom_mood_panel` に任せる。
 """
 
 import logging
@@ -104,11 +105,12 @@ def _playlists(ctx: PageContext, on_playlist: Callable[[], None] | None) -> None
     if not selected:
         return
 
-    _delete_form(ctx, selected)
     if len(selected) == 1:
         _details(ctx, selected[0])
     else:
         st.caption("曲目と Volumio への登録は、プレイリストを 1 件だけ選ぶと表示します。")
+
+    _delete_form(ctx, selected)
 
 
 def _opened_playlist(ctx: PageContext, playlists: list[SavedPlaylist]) -> bool:
@@ -156,15 +158,16 @@ def _details(ctx: PageContext, playlist: SavedPlaylist) -> None:
 
 
 def _delete_form(ctx: PageContext, playlists: list[SavedPlaylist]) -> None:
-    st.caption(
-        "削除すると、このアプリの一覧に表示されなくなります。満足度などの評価は精度評価の集計に残ります。"
-        "Volumio に登録したプレイリストは削除しません（Volumio の画面で削除してください）。"
-    )
-    # 選び直したときに確認のチェックを引き継がないよう、選んだプレイリストごとに別のキーを使う
+    # 選び直したときに確認のチェックや欄の開閉を引き継がないよう、選んだプレイリストごとに別のキーを使う
     ids = "-".join(str(p.id) for p in playlists)
-    confirmed = st.checkbox(f"選んだ {len(playlists)} 件のプレイリストを削除します", key=f"pl-delete-confirm-{ids}")
-    if st.button("選んだプレイリストを削除", disabled=not confirmed, key=f"pl-delete-{ids}"):
-        _delete(ctx, playlists)
+    with st.expander("プレイリストの削除", icon=":material/delete:", key=f"pl-delete-section-{ids}"):
+        st.caption(
+            "削除すると、このアプリの一覧に表示されなくなります。満足度などの評価は精度評価の集計に残ります。"
+            "Volumio に登録したプレイリストは削除しません（Volumio の画面で削除してください）。"
+        )
+        confirmed = st.checkbox(f"選んだ {len(playlists)} 件のプレイリストを削除します", key=f"pl-delete-confirm-{ids}")
+        if st.button("選んだプレイリストを削除", disabled=not confirmed, key=f"pl-delete-{ids}"):
+            _delete(ctx, playlists)
 
 
 def _delete(ctx: PageContext, playlists: list[SavedPlaylist]) -> None:
@@ -182,6 +185,8 @@ def _delete(ctx: PageContext, playlists: list[SavedPlaylist]) -> None:
 
     logger.info("playlists_deleted: ids=%s", ",".join(str(p.id) for p in playlists))
     set_notice(_DELETED_NOTICE_KEY, f"{''.join(f'「{p.name}」' for p in playlists)}を削除しました。")
-    # 削除後の一覧で、別の行が選ばれたままにならないようにする
+    # 削除後の一覧で、別の行が選ばれたままにならないようにする。ダッシュボードから開いた詳細は閉じ、
+    # 自分で削除したのに「削除されています」と案内しないようにする
     st.session_state.pop(_TABLE_KEY, None)
+    select_playlist(None)
     st.rerun()

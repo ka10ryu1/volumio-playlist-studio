@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 from streamlit.testing.v1 import AppTest
 from test_gui import APP, TIMEOUT, click, draft_rows, draft_titles, navigate, run_view
-from test_gui_manage import save_demo_playlist
+from test_gui_manage import assert_tracks_shown_before_delete, delete_section, save_demo_playlist
 
 from volumio_playlist_studio.config import ANALYSIS_VERSION
 from volumio_playlist_studio.models import ClassificationSource, Genre, Mood, TitleSource, TrackMetadata
@@ -15,7 +15,7 @@ from volumio_playlist_studio.storage import settings_store
 from volumio_playlist_studio.storage.analysis import ErrorRecord, record_error
 from volumio_playlist_studio.storage.database import transaction
 from volumio_playlist_studio.storage.evaluations import Split, add_to_evaluation_set
-from volumio_playlist_studio.storage.playlists import delete_playlist
+from volumio_playlist_studio.storage.playlists import delete_playlist, list_playlists, set_feedback
 from volumio_playlist_studio.storage.tracks import list_tracks, upsert_track
 
 
@@ -64,6 +64,30 @@ def test_recent_playlists_are_latest_three_excluding_deleted(demo: sqlite3.Conne
     assert any(header.value == "昼のリスト" for header in at.subheader)
     click(at, "一覧に戻る")
     assert at.dataframe[0].value["名前"].tolist() == ["夜のリスト", "昼のリスト", "朝のリスト", "古いリスト"]
+
+
+def test_recent_playlist_shows_tracks_first_and_deletes_after_confirmation(demo: sqlite3.Connection) -> None:
+    kept = save_demo_playlist(demo, "残すリスト")
+    removed = save_demo_playlist(demo, "消すリスト")
+    with transaction(demo):
+        set_feedback(demo, removed, 3, set())
+
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    click(at, "消すリスト")
+
+    # 一覧から 1 件を選んだ場合と同じく、曲目・登録欄を先に、削除は閉じた欄にまとめて表示する
+    assert_tracks_shown_before_delete(at)
+    assert next(b for b in delete_section(at).button if b.label == "選んだプレイリストを削除").disabled
+    next(c for c in delete_section(at).checkbox if c.label == "選んだ 1 件のプレイリストを削除します").check().run()
+    click(at, "選んだプレイリストを削除")
+
+    assert any(s.value == "「消すリスト」を削除しました。" for s in at.success)
+    # 自分で削除した場合は「削除されています」と案内せず、残ったプレイリストの一覧に戻る
+    assert not any("削除されています" in message.value for message in at.info)
+    assert at.dataframe[0].value["名前"].tolist() == ["残すリスト"]
+    assert [p.id for p in list_playlists(demo)] == [kept]
+    deleted = next(p for p in list_playlists(demo, include_deleted=True) if p.id == removed)
+    assert deleted.satisfaction == 3
 
 
 def test_recent_playlist_deleted_before_open_is_explained(demo: sqlite3.Connection) -> None:

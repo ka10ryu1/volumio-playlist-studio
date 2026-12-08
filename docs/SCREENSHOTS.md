@@ -62,10 +62,13 @@ AppTestでは入力の有効・無効、切り替え前の値の保持、検索0
 ## プレイリスト管理
 
 保存したプレイリストを表で一覧します。表の左端で 1 件選ぶと曲目とVolumioとの照合・登録欄を表示し、複数選ぶとまとめて削除できます。
+削除の操作は、曲目・登録欄の後の折りたたみ「プレイリストの削除」（閉じた状態）にまとめています。ダッシュボードの最近のプレイリストから開いた場合も同じ順です。
 「雰囲気」タブでは、自由記述の雰囲気の作成（Jev）と、作成済みの雰囲気の確認・一括削除を行います。
 実機との読み取り専用の照合と、確認のうえでの登録という既存の範囲は変えていません。
 
 ![プレイリスト管理](images/manage.png)
+
+![プレイリスト管理・詳細](images/manage-detail.png)
 
 ## アーティストで選ぶ
 
@@ -141,12 +144,13 @@ AppTestでは入力の有効・無効、切り替え前の値の保持、検索0
 | 曲の編集 | [画像](images/playlist-edit-mobile.png) | [画像](images/playlist-edit-tablet.png) | [画像](images/playlist.png) |
 | 保存 | [画像](images/playlist-save-mobile.png) | [画像](images/playlist-save-tablet.png) | [画像](images/playlist-save.png) |
 | プレイリスト管理 | [画像](images/manage-mobile.png) | [画像](images/manage-tablet.png) | [画像](images/manage.png) |
+| プレイリスト管理・詳細 | [画像](images/manage-detail-mobile.png) | [画像](images/manage-detail-tablet.png) | [画像](images/manage-detail.png) |
 | 評価入力 | [画像](images/evaluation-mobile.png) | [画像](images/evaluation-tablet.png) | [画像](images/evaluation.png) |
 | 一般設定 | [画像](images/settings-mobile.png) | [画像](images/settings-tablet.png) | [画像](images/settings.png) |
 
 ## 検証の範囲
 
-- ダッシュボードは390・768・1280px幅で、主要操作と解析概要が初期表示範囲に収まること、本文が横にはみ出さないこと、最近のプレイリストから曲目を開いて一覧に戻れることを確認します。AppTestではジャンル反映・見送り後の条件と下書きの保持、未設定・空ライブラリ・ジャンル不明・解析失敗・削除済みプレイリスト・未評価件数も検証します
+- ダッシュボードは390・768・1280px幅で、主要操作と解析概要が初期表示範囲に収まること、本文が横にはみ出さないこと、最近のプレイリストから曲目を開き、削除欄が曲目・登録欄の後に閉じた状態で表示されること、一覧に戻れることを確認します。AppTestではジャンル反映・見送り後の条件と下書きの保持、未設定・空ライブラリ・ジャンル不明・解析失敗・削除済みプレイリスト・未評価件数も検証します
 - AppTestで画面遷移、条件入力と保持、生成、連続並べ替え、除外・追加、空の曲一覧、保存、絞り込み、評価、設定保存、PIN認証前の非表示を検証しています
 - 操作部品を変更した既存テストは、旧カード・記号ボタンの操作を、新しい選択欄・ラベル付きボタンの操作に置き換えています。曲順・件数・DB保存・登録結果の検証は維持しています
 - Playwrightでページの横あふれ・タイトルの折り返し・初期画面内の生成ボタンを検査します。PCでは実際の画面移動後にも編集中の名前・選択曲・seedが残ることを検証します
