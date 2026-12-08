@@ -66,7 +66,7 @@ def main() -> None:
             st.Page(
                 lambda: playlist_page.render(
                     ctx,
-                    on_manage=lambda: st.switch_page(pages[3]),
+                    on_manage=open_manage,
                     on_library=lambda: st.switch_page(pages[1]),
                 ),
                 title="プレイリスト作成",

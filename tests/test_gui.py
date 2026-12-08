@@ -18,6 +18,14 @@ from volumio_playlist_studio.models import Mood
 from volumio_playlist_studio.sample_data import DEMO_LIBRARY_ROOT, load_demo_library
 from volumio_playlist_studio.storage import settings_store
 from volumio_playlist_studio.storage.database import transaction
+from volumio_playlist_studio.storage.playlists import (
+    PlaylistDraft,
+    PlaylistEntry,
+    delete_playlist,
+    list_playlists,
+    save_playlist,
+)
+from volumio_playlist_studio.storage.tracks import list_tracks
 
 APP = str(Path(__file__).parents[1] / "src" / "volumio_playlist_studio" / "gui" / "app.py")
 TIMEOUT = 60
@@ -68,6 +76,9 @@ def navigate(at: AppTest, url_path: str) -> None:
     )
     at.run()
     assert not at.exception, [e.value for e in at.exception]
+    # 遷移先の指定を残すと、以降の操作のたびにこのページへ戻されるため、ブラウザと同じく
+    # 最後に表示したページ（画面のボタンで移動した先を含む）で再実行させる
+    at._page_hash = ""
 
 
 def select_rows(at: AppTest, key: str, rows: list[int]) -> AppTest:
@@ -310,3 +321,102 @@ def test_playlist_page_opens_manage_page_after_saving(demo: sqlite3.Connection) 
     assert [t.value for t in at.title] == ["プレイリスト管理"]
     assert [t.label for t in at.tabs] == ["プレイリスト", "雰囲気"]
     assert at.dataframe[0].value["名前"].tolist() == ["管理画面で見る"]
+
+
+def test_saved_playlist_opens_its_details_by_id(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    click(at, "プレイリストを生成")
+    at.text_input(key="pl_name").input("同じ名前").run()
+    assert "このプレイリストを開く" not in [b.label for b in at.button]
+    click(at, "プレイリストを保存")
+    assert "このプレイリストを開く" in [b.label for b in at.button]
+    [first] = list_playlists(demo)
+    # 曲を変えると未保存に戻る。同じ名前で保存し直すと、別のプレイリストとして保存される
+    click(at, "好みでない")
+    assert "このプレイリストを開く" not in [b.label for b in at.button]
+    click(at, "プレイリストを保存")
+    [second] = [p for p in list_playlists(demo) if p.id != first.id]
+    assert second.name == first.name == "同じ名前"
+    assert len(second.entries) == len(first.entries) - 1
+    # 別のタブなどで、同じ名前のプレイリストがさらに後から保存された状態にする（一覧では先頭に並ぶ）
+    other_tracks = list_tracks(demo, DEMO_LIBRARY_ROOT)[:2]
+    with transaction(demo):
+        newest_id = save_playlist(
+            demo,
+            PlaylistDraft(
+                name="同じ名前", conditions={"mood": "relax"}, seed=1, classification_source="rules",
+                total_duration_sec=360.0, entries=[PlaylistEntry(t.id, 0.5) for t in other_tracks],
+            ),
+        )  # fmt: skip
+
+    assert list_playlists(demo)[0].id == newest_id
+    assert len(other_tracks) not in (len(first.entries), len(second.entries))
+    # 追加したプレイリストが読み込まれた状態で、ボタンを押す
+    click(at, "更新")
+
+    click(at, "このプレイリストを開く")
+
+    assert [t.value for t in at.title] == ["プレイリスト管理"]
+    # 詳細は「プレイリスト」タブ（既定で選ばれるタブ）に表示する
+    playlists_tab = next(t for t in at.tabs if t.label == "プレイリスト")
+    assert "同じ名前" in [h.value for h in playlists_tab.subheader]
+    tracks = next(d for d in playlists_tab.dataframe if "No." in d.value.columns)
+    assert len(tracks.value) == len(second.entries)
+    assert "一覧に戻る" in [b.label for b in at.button]
+    # 削除の確認は外れた状態から始まり、確認すると開いたプレイリストだけを削除する
+    section = next(e for e in at.expander if e.label == "プレイリストの削除")
+    assert next(b for b in section.button if b.label == "選んだプレイリストを削除").disabled
+    next(c for c in section.checkbox if c.label == "選んだ 1 件のプレイリストを削除します").check().run()
+    click(at, "選んだプレイリストを削除")
+    assert [p.id for p in list_playlists(demo)] == [newest_id, first.id]
+
+
+def test_saved_playlist_does_not_carry_delete_confirmation(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    click(at, "プレイリストを生成")
+    at.text_input(key="pl_name").input("最初のリスト").run()
+    click(at, "プレイリストを保存")
+    click(at, "このプレイリストを開く")
+    # 削除の確認だけ入れて、削除せずに作成画面へ戻る
+    next(c for c in at.checkbox if c.label == "選んだ 1 件のプレイリストを削除します").check().run()
+
+    navigate(at, "playlist")
+    at.text_input(key="pl_name").input("次のリスト").run()
+    click(at, "プレイリストを保存")
+    click(at, "このプレイリストを開く")
+
+    assert "次のリスト" in [h.value for h in at.subheader]
+    assert not next(c for c in at.checkbox if c.label == "選んだ 1 件のプレイリストを削除します").value
+    assert next(b for b in at.button if b.label == "選んだプレイリストを削除").disabled
+    assert sorted(p.name for p in list_playlists(demo)) == ["最初のリスト", "次のリスト"]
+
+    # 「プレイリスト管理を開く」では、前に開いたプレイリストではなく一覧を表示する
+    navigate(at, "playlist")
+    click(at, "プレイリスト管理を開く")
+    assert "一覧に戻る" not in [b.label for b in at.button]
+    assert not any("削除されています" in message.value for message in at.info)
+    assert at.dataframe[0].value["名前"].tolist() == ["次のリスト", "最初のリスト"]
+
+
+def test_saved_playlist_deleted_before_open_returns_to_list(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    click(at, "プレイリストを生成")
+    at.text_input(key="pl_name").input("消えるリスト").run()
+    click(at, "プレイリストを保存")
+    [saved] = list_playlists(demo)
+    # 別のタブなどで、移動する前に削除された状態にする
+    with transaction(demo):
+        delete_playlist(demo, saved.id)
+
+    click(at, "このプレイリストを開く")
+
+    assert [t.value for t in at.title] == ["プレイリスト管理"]
+    assert any("削除されています" in message.value for message in at.info)
+    assert "消えるリスト" not in [h.value for h in at.subheader]
+    assert any("保存したプレイリストがありません" in caption.value for caption in at.caption)
+    # 案内の後は一覧の表示に戻り、再表示しても削除済みのプレイリストを開こうとしない
+    click(at, "更新")
+    assert not any("削除されています" in message.value for message in at.info)

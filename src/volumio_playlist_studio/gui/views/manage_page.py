@@ -2,7 +2,8 @@
 
 プレイリストのタブでは、表で選んだプレイリストの詳細の表示・Volumio への登録・削除を行う。
 複数選んだ場合は、まとめて削除できる。曲目の確認を先に表示し、削除の操作は末尾の折りたたみ欄にまとめる
-（ダッシュボードから開いた場合も同じ順にする）。雰囲気のタブは `custom_mood_panel` に任せる。
+（ダッシュボードや、プレイリスト作成画面の保存後に開いた場合も同じ順にする）。
+雰囲気のタブは `custom_mood_panel` に任せる。
 """
 
 import logging
@@ -40,7 +41,7 @@ _OPEN_PLAYLIST_KEY = "manage_open_playlist"
 
 
 def select_playlist(playlist_id: int | None) -> None:
-    """ダッシュボードから開くプレイリストを指定する。None は通常の一覧を開く。"""
+    """ダッシュボードやプレイリスト作成画面の保存後に開くプレイリストを指定する。None は通常の一覧を開く。"""
     if playlist_id is None:
         st.session_state.pop(_OPEN_PLAYLIST_KEY, None)
     else:

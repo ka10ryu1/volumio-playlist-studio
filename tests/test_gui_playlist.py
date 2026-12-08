@@ -99,6 +99,25 @@ def test_save_button_below_track_list_opens_save_tab(demo: sqlite3.Connection) -
     assert any("を保存しました" in s.value for s in at.success)
 
 
+def test_open_saved_playlist_button_is_shown_only_while_saved(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    click(at, "プレイリストを生成")
+    at.text_input(key="pl_name").input("保存したリスト").run()
+    assert "このプレイリストを開く" not in [b.label for b in at.button]
+
+    click(at, "プレイリストを保存")
+    # 1 画面だけを表示するテストでは移動先がないため、押せない状態で表示する
+    assert next(b for b in at.button if b.label == "このプレイリストを開く").disabled
+    click(at, "更新")
+    assert "このプレイリストを開く" in [b.label for b in at.button]
+    # 名前を変えると未保存の扱いになり、どのプレイリストを開くのか曖昧になるため表示しない
+    at.text_input(key="pl_name").input("別の名前").run()
+    assert any("未保存" in c.value for c in at.caption)
+    assert "このプレイリストを開く" not in [b.label for b in at.button]
+    at.text_input(key="pl_name").input("保存したリスト").run()
+    assert "このプレイリストを開く" in [b.label for b in at.button]
+
+
 def test_regenerating_from_save_returns_to_tracks_without_changing_saved_playlist(demo: sqlite3.Connection) -> None:
     at = run_view("playlist_page")
     at.selectbox(key="pl_mood").set_value(Mood.OMAKASE).run()

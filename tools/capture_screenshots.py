@@ -510,6 +510,9 @@ def capture_pages(page: Page, base_url: str, output_dir: Path, suffix: str) -> N
     create_playlist(page)
     check_playlist_keyboard(page)
     save_full_page(page, output_dir / f"playlist-save{suffix}.png")
+    if not suffix:
+        check_open_saved_playlist(page)
+
     page.get_by_role("tab", name="2. 曲を編集").click()
     save_full_page(page, output_dir / ("playlist.png" if not suffix else f"playlist-edit{suffix}.png"))
     if not suffix:
@@ -588,6 +591,28 @@ def check_dashboard_viewport(page: Page) -> None:
         bounds = element.bounding_box()
         if bounds is None or bounds["y"] < 0 or bounds["y"] + bounds["height"] > viewport["height"]:
             raise RuntimeError("dashboard action or summary is outside the initial viewport")
+
+
+def check_open_saved_playlist(page: Page) -> None:
+    """保存後の「このプレイリストを開く」で、保存したプレイリストの詳細を開けることを確かめる。
+
+    管理画面で前回「雰囲気」タブを開いていても、「プレイリスト」タブで詳細を表示することを実ブラウザで確認し、
+    サイドバーから作成画面に戻る。
+    """
+    page.get_by_role("button", name="プレイリスト管理を開く", exact=True).click()
+    wait_for_app(page)
+    page.get_by_role("tab", name="雰囲気", exact=True).click()
+    wait_for_app(page)
+    page.get_by_role("link", name="プレイリスト作成").click()
+    wait_for_app(page)
+    page.get_by_role("tab", name="3. 保存").click()
+    page.get_by_role("button", name="このプレイリストを開く", exact=True).click()
+    wait_for_app(page)
+    expect(page.get_by_role("tab", name="プレイリスト", exact=True)).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_role("heading", name=PLAYLIST_NAME, exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="一覧に戻る", exact=True)).to_be_visible()
+    page.get_by_role("link", name="プレイリスト作成").click()
+    wait_for_app(page)
 
 
 def check_delete_section_below_details(page: Page) -> None:

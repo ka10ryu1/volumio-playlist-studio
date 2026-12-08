@@ -180,14 +180,15 @@ def _apply_genre(genre: Genre) -> None:
 def render(
     ctx: PageContext,
     *,
-    on_manage: Callable[[], None] | None = None,
+    on_manage: Callable[[int | None], None] | None = None,
     on_library: Callable[[], None] | None = None,
 ) -> None:
     """プレイリスト作成画面を表示する。
 
     Args:
         ctx: 画面の共通情報。
-        on_manage: プレイリスト管理画面へ移動する処理。1 画面だけを表示するテストでは None。
+        on_manage: プレイリスト管理画面へ移動する処理。引数は開くプレイリストの ID で、None は一覧を開く。
+            1 画面だけを表示するテストでは None。
         on_library: 音楽ライブラリ画面へ移動する処理。1 画面だけを表示するテストでは None。
     """
     page_title("プレイリスト作成")
@@ -252,7 +253,7 @@ def _conditions_panel(
     ctx: PageContext,
     candidates: list[Candidate],
     custom_moods: list[CustomMood],
-    on_manage: Callable[[], None] | None,
+    on_manage: Callable[[int | None], None] | None,
 ) -> Request | None:
     # 入力は都度セッションに反映する。曲の編集やページ移動で、未生成の条件も失わないようにする。
     if _SEED_KEY not in st.session_state:
@@ -330,7 +331,7 @@ def _circle_conditions(
     ctx: PageContext,
     candidates: list[Candidate],
     custom_moods: list[CustomMood],
-    on_manage: Callable[[], None] | None,
+    on_manage: Callable[[int | None], None] | None,
 ) -> CircleRequest | None:
     centers = _center_options(custom_moods)
     # 削除した自由記述の雰囲気が選択されたまま残らないようにする
@@ -799,7 +800,7 @@ def _edit_track(draft: list[SelectedTrack]) -> None:
             _update_draft(move_item(draft, selected, 1))
 
 
-def _save_section(ctx: PageContext, result: Result, on_manage: Callable[[], None] | None) -> None:
+def _save_section(ctx: PageContext, result: Result, on_manage: Callable[[int | None], None] | None) -> None:
     draft: list[SelectedTrack] = st.session_state.get(_DRAFT_KEY, [])
     st.subheader("名前を付けて保存")
     st.caption(f"{len(draft)} 曲・合計 {format_duration(total_duration(draft))}")
@@ -821,19 +822,42 @@ def _save_section(ctx: PageContext, result: Result, on_manage: Callable[[], None
         st.session_state[_SAVED_KEY] = playlist_id
         st.session_state[_SAVED_NAME_KEY] = name.strip()
         st.success(f"「{name.strip()}」を保存しました。プレイリスト管理画面から Volumio に登録できます。")
-    elif st.session_state.get(_SAVED_KEY) is not None and st.session_state.get(_SAVED_NAME_KEY) == name.strip():
+    elif _saved_playlist_id(name) is not None:
         st.caption("保存済みです。Volumio との照合・登録はプレイリスト管理画面で行えます。")
     else:
         st.caption("編集中の内容は未保存です。曲を変更したら、もう一度保存してください。")
 
-    _manage_button(on_manage, key="pl-manage-playlists")
+    with st.container(horizontal=True):
+        saved_id = _saved_playlist_id(name)
+        if saved_id is not None:
+            # 同じ名前のプレイリストが複数あっても、いま保存したものを開けるよう ID で指定する
+            st.button(
+                "このプレイリストを開く",
+                icon=":material/open_in_new:",
+                on_click=on_manage,
+                args=(saved_id,),
+                disabled=on_manage is None,
+                key="pl-open-saved",
+            )
+
+        _manage_button(on_manage, key="pl-manage-playlists")
 
 
-def _manage_button(on_manage: Callable[[], None] | None, *, key: str) -> None:
+def _saved_playlist_id(name: str) -> int | None:
+    """編集中の曲を保存済みで、名前も保存時のままの場合に、保存したプレイリストの ID を返す。"""
+    if st.session_state.get(_SAVED_NAME_KEY) != name.strip():
+        return None
+
+    saved_id: int | None = st.session_state.get(_SAVED_KEY)
+    return saved_id
+
+
+def _manage_button(on_manage: Callable[[int | None], None] | None, *, key: str) -> None:
     st.button(
         "プレイリスト管理を開く",
         icon=":material/folder_open:",
         on_click=on_manage,
+        args=(None,),
         disabled=on_manage is None,
         key=key,
     )
