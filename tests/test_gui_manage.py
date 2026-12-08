@@ -8,6 +8,7 @@ import sqlite3
 
 import pytest
 from streamlit.testing.v1 import AppTest
+from streamlit.testing.v1.element_tree import Expander
 from test_gui import click, run_view, select_rows
 from test_gui_mood_map import save_custom
 
@@ -46,6 +47,25 @@ def save_demo_playlist(conn: sqlite3.Connection, name: str, track_count: int = 3
 
 def button_labels(at: AppTest) -> list[str]:
     return [b.label for b in at.button]
+
+
+def delete_section(at: AppTest) -> Expander:
+    """削除の操作をまとめた折りたたみ欄。"""
+    return next(e for e in at.expander if e.label == "プレイリストの削除")
+
+
+def assert_tracks_shown_before_delete(at: AppTest) -> None:
+    """1 件を開いたとき、曲目・Volumio への登録欄の後に、閉じた削除欄を表示していることを確かめる。"""
+    position = {id(node): index for index, node in enumerate(at.main)}
+    tracks = next(d for d in at.dataframe if "No." in d.value.columns)
+    registration = next(h for h in at.subheader if h.value == "Volumio に登録")
+    section = delete_section(at)
+    assert position[id(tracks)] < position[id(registration)] < position[id(section)]
+    assert not section.proto.expanded
+    # 確認のチェックと削除のボタンは、折りたたみ欄の中だけに置く
+    assert [c.label for c in section.checkbox] == ["選んだ 1 件のプレイリストを削除します"]
+    assert [b.label for b in section.button] == ["選んだプレイリストを削除"]
+    assert button_labels(at).count("選んだプレイリストを削除") == 1
 
 
 def test_manage_page_without_playlists_explains(demo: sqlite3.Connection) -> None:
@@ -92,12 +112,14 @@ def test_manage_page_deletes_selected_playlists_at_once_keeping_feedback(demo: s
 
     # 一覧は新しい順（消す2、消す1、残す）
     at = select_rows(run_view("manage_page"), _PLAYLISTS, [0, 1])
-    # 複数選んだ場合、曲目と登録欄は出さない
+    # 複数選んだ場合、曲目と登録欄は出さない。削除の操作は閉じた欄にまとめる
     assert any("1 件だけ選ぶと表示します" in c.value for c in at.caption)
     assert "Volumio に登録" not in button_labels(at)
+    section = delete_section(at)
+    assert not section.proto.expanded
     # 確認のチェックを入れるまでは押せない
-    assert next(b for b in at.button if b.label == "選んだプレイリストを削除").disabled
-    next(c for c in at.checkbox if c.label == "選んだ 2 件のプレイリストを削除します").check().run()
+    assert next(b for b in section.button if b.label == "選んだプレイリストを削除").disabled
+    next(c for c in section.checkbox if c.label == "選んだ 2 件のプレイリストを削除します").check().run()
     click(at, "選んだプレイリストを削除")
 
     assert any(s.value == "「消す2」「消す1」を削除しました。" for s in at.success)
@@ -112,6 +134,54 @@ def test_manage_page_deletes_selected_playlists_at_once_keeping_feedback(demo: s
     table = next(d.value for d in at.dataframe if "平均満足度" in d.value.columns)
     assert table.iloc[0]["プレイリスト数"] == 1
     assert table.iloc[0]["平均満足度"] == "2.0"
+
+
+def test_manage_page_deletes_one_selected_playlist_keeping_feedback(demo: sqlite3.Connection) -> None:
+    kept = save_demo_playlist(demo, "残す")
+    removed = save_demo_playlist(demo, "消す")
+    with transaction(demo):
+        set_feedback(demo, removed, 5, {1})
+
+    # 一覧は新しい順（消す、残す）
+    at = select_rows(run_view("manage_page"), _PLAYLISTS, [0])
+    assert_tracks_shown_before_delete(at)
+    assert delete_section(at).button[0].disabled
+    delete_section(at).checkbox[0].check().run()
+    click(at, "選んだプレイリストを削除")
+
+    assert any(s.value == "「消す」を削除しました。" for s in at.success)
+    assert [p.id for p in list_playlists(demo)] == [kept]
+    assert at.dataframe[0].value["名前"].tolist() == ["残す"]
+    # 削除後は選択を解除し、残ったプレイリストの曲目や削除欄を出さない
+    assert not any(h.value == "残す" for h in at.subheader)
+    assert "選んだプレイリストを削除" not in button_labels(at)
+    deleted = next(p for p in list_playlists(demo, include_deleted=True) if p.id == removed)
+    assert (deleted.satisfaction, deleted.entries[1].unsuitable) == (5, True)
+
+
+def test_manage_page_does_not_carry_delete_confirmation_to_another_selection(demo: sqlite3.Connection) -> None:
+    ids = [save_demo_playlist(demo, name) for name in ("古い", "中間", "新しい")]
+    # 一覧は新しい順（新しい、中間、古い）
+    at = select_rows(run_view("manage_page"), _PLAYLISTS, [0])
+    assert_tracks_shown_before_delete(at)
+    next(c for c in at.checkbox if c.label == "選んだ 1 件のプレイリストを削除します").check().run()
+    assert not next(b for b in at.button if b.label == "選んだプレイリストを削除").disabled
+
+    def confirmation() -> tuple[bool, bool]:
+        """確認のチェックの状態と、削除ボタンが押せない状態。"""
+        section = delete_section(at)
+        return section.checkbox[0].value, section.button[0].disabled
+
+    # 別の 1 件・複数件に選び直すと、確認していない状態から始める
+    select_rows(at, _PLAYLISTS, [1])
+    assert any(h.value == "中間" for h in at.subheader)
+    assert confirmation() == (False, True)
+    select_rows(at, _PLAYLISTS, [0, 1])
+    assert confirmation() == (False, True)
+    # 元の 1 件に戻しても、前の確認は残らない
+    select_rows(at, _PLAYLISTS, [0])
+    assert confirmation() == (False, True)
+    assert sorted(p.id for p in list_playlists(demo)) == sorted(ids)
 
 
 def test_manage_page_clears_selection_when_list_changes_elsewhere(demo: sqlite3.Connection) -> None:
@@ -137,6 +207,7 @@ def test_manage_page_shows_tracks_and_registers_to_mock_volumio(demo: sqlite3.Co
     at = select_rows(run_view("manage_page"), _PLAYLISTS, [0])
 
     assert any(h.value == "テスト用プレイリスト" for h in at.subheader)
+    assert_tracks_shown_before_delete(at)
     tracks = next(d.value for d in at.dataframe if "曲" in d.value.columns and "No." in d.value.columns)
     assert tracks["No."].tolist() == [1, 2, 3]
     # Volumio が未設定のため、照合先はモックだけ
