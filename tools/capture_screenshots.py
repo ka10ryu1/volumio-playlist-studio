@@ -526,6 +526,8 @@ def capture_pages(page: Page, base_url: str, output_dir: Path, suffix: str) -> N
     page.get_by_role("button", name=PLAYLIST_NAME, exact=True).first.click()
     wait_for_app(page)
     expect(page.get_by_role("heading", name=PLAYLIST_NAME, exact=True)).to_be_visible()
+    check_delete_section_below_details(page)
+    save_full_page(page, output_dir / f"manage-detail{suffix}.png")
     page.get_by_role("button", name="一覧に戻る", exact=True).click()
     wait_for_app(page)
     expect(page.get_by_text("表の左端で選ぶと", exact=False)).to_be_visible()
@@ -586,6 +588,17 @@ def check_dashboard_viewport(page: Page) -> None:
         bounds = element.bounding_box()
         if bounds is None or bounds["y"] < 0 or bounds["y"] + bounds["height"] > viewport["height"]:
             raise RuntimeError("dashboard action or summary is outside the initial viewport")
+
+
+def check_delete_section_below_details(page: Page) -> None:
+    """開いたプレイリストで、曲目・登録欄の後に、閉じた削除欄があることを確かめる。"""
+    section = page.get_by_text("プレイリストの削除", exact=True)
+    expect(section).to_be_visible()
+    expect(page.get_by_text("選んだ 1 件のプレイリストを削除します", exact=True)).to_be_hidden()
+    registration = page.get_by_role("heading", name="Volumio に登録", exact=True).bounding_box()
+    bounds = section.bounding_box()
+    if registration is None or bounds is None or bounds["y"] < registration["y"]:
+        raise RuntimeError("delete section is not below the tracks and registration")
 
 
 def check_settings_keyboard(page: Page) -> None:
