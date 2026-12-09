@@ -14,14 +14,17 @@ from volumio_playlist_studio.gui.views.playlist_state import (
     NAME_KEY,
     Result,
     current_draft,
+    discard_last_exclusion,
     generation_source,
     mark_saved,
     saved_playlist_id,
 )
-from volumio_playlist_studio.gui.widgets import format_duration
+from volumio_playlist_studio.gui.widgets import format_duration, set_notice, show_notice
 from volumio_playlist_studio.playlist import SelectedTrack, total_duration
 from volumio_playlist_studio.storage.database import transaction
 from volumio_playlist_studio.storage.playlists import PlaylistDraft, PlaylistEntry, save_playlist
+
+_SAVED_NOTICE_KEY = "pl_saved_notice"
 
 
 def save_section(ctx: PageContext, result: Result, on_manage: Callable[[int | None], None] | None) -> None:
@@ -47,6 +50,8 @@ def save_section(ctx: PageContext, result: Result, on_manage: Callable[[int | No
         key=NAME_KEY,
         persist_state="session",
         help="入力後に「プレイリストを保存」を押してください。",
+        # 名前を変えたら、直前の除外は取り消せなくする
+        on_change=discard_last_exclusion,
     )
     # 名前の確定前にボタンを無効化すると、キーボードを閉じた後にもう一度タップする必要がある。
     if st.button("プレイリストを保存", type="primary", disabled=not draft, width="stretch"):
@@ -56,11 +61,18 @@ def save_section(ctx: PageContext, result: Result, on_manage: Callable[[int | No
 
         playlist_id = _save(ctx, name, result.request, draft)
         mark_saved(playlist_id, name.strip())
-        st.success(f"「{name.strip()}」を保存しました。プレイリスト管理画面から Volumio に登録できます。")
-    elif saved_playlist_id(name) is not None:
-        st.caption("保存済みです。Volumio との照合・登録はプレイリスト管理画面で行えます。")
-    else:
-        st.caption("編集中の内容は未保存です。曲を変更したら、もう一度保存してください。")
+        # 「2. 曲を編集」はこのタブより先に描くため、保存前に表示した除外の「元に戻す」が残らないよう描き直す
+        set_notice(
+            _SAVED_NOTICE_KEY, f"「{name.strip()}」を保存しました。プレイリスト管理画面から Volumio に登録できます。"
+        )
+        st.rerun()
+
+    if not show_notice(_SAVED_NOTICE_KEY):
+        st.caption(
+            "保存済みです。Volumio との照合・登録はプレイリスト管理画面で行えます。"
+            if saved_playlist_id(name) is not None
+            else "編集中の内容は未保存です。曲を変更したら、もう一度保存してください。"
+        )
 
     with st.container(horizontal=True):
         saved_id = saved_playlist_id(name)

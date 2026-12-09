@@ -4,6 +4,7 @@
 除外したときに選曲に使っていた分類結果の写し（エンジン・バージョンを含む）を一緒に残す。
 「好みの問題」は記録するだけで、選曲には使わない。
 除外はプレイリストを保存する前に行うため、保存したプレイリストとは結び付けない。
+作成画面で除外を取り消したときは、その操作で追加した記録だけを ID（と曲・理由）で指定して削除する。
 """
 
 import json
@@ -65,6 +66,29 @@ def record_exclusion(conn: sqlite3.Connection, exclusion: TrackExclusion) -> int
         ),
     ).fetchone()
     return int(row["id"])
+
+
+def delete_exclusion(conn: sqlite3.Connection, exclusion_id: int, track_id: int, reason: ExclusionReason) -> None:
+    """除外の記録を 1 件削除する。プレイリストの作成中に除外を取り消したときに使う。
+
+    記録の ID は、最も新しい記録を削除した後に追加した記録で再利用される（AUTOINCREMENT を付けていないため）。
+    取り消す除外とは別の記録を消さないよう、曲と理由も一致する場合だけ削除する。
+
+    Args:
+        conn: DB 接続。
+        exclusion_id: `record_exclusion` が返した ID。
+        track_id: 除外した曲の ID。
+        reason: 除外の理由。
+
+    Raises:
+        ValueError: 指定した ID・曲・理由の記録がない場合。
+    """
+    cursor = conn.execute(
+        "DELETE FROM track_exclusions WHERE id = ? AND track_id = ? AND reason = ?",
+        (exclusion_id, track_id, reason.value),
+    )
+    if cursor.rowcount == 0:
+        raise ValueError("track exclusion not found")
 
 
 def list_exclusions(conn: sqlite3.Connection) -> list[TrackExclusion]:

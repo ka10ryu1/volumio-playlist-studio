@@ -19,6 +19,7 @@ from volumio_playlist_studio.playlist import ChildrenMode, CreationMethod
 from volumio_playlist_studio.sample_data import DEMO_LIBRARY_ROOT, load_demo_library
 from volumio_playlist_studio.storage import settings_store
 from volumio_playlist_studio.storage.database import transaction
+from volumio_playlist_studio.storage.exclusions import ExclusionReason, list_exclusions
 from volumio_playlist_studio.storage.playlists import (
     PlaylistDraft,
     PlaylistEntry,
@@ -397,6 +398,30 @@ def test_playlist_round_trip_keeps_artist_conditions(demo: sqlite3.Connection) -
     assert at.multiselect(key="pl_artist_names").value == ["Example Jazz Trio"]
     assert at.selectbox(key="pl_artist_mood").value == Mood.FOCUS
     assert not unapplied_notices(at)
+
+
+def test_playlist_round_trip_keeps_last_exclusion_undoable(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    click(at, "プレイリストを生成")
+    titles = draft_titles(at)
+    click_row(at, "ジャンル違い", 0)
+    click_row(at, "好みでない", 0)
+    assert draft_titles(at) == titles[2:]
+
+    navigate(at, "settings")
+    navigate(at, "playlist")
+
+    # 画面を移動して戻っただけでは、直前の除外を取り消せるまま残る
+    assert any(t.value.startswith("曲を除外しました") for t in at.text)
+    click(at, "元に戻す")
+    assert draft_titles(at) == titles[1:]
+    assert [e.reason for e in list_exclusions(demo)] == [ExclusionReason.GENRE_MISMATCH]
+
+    # 取り消した除外は、精度評価画面の集計に残らない
+    navigate(at, "evaluation")
+    table = next(d.value for d in at.dataframe if "ジャンル違い" in d.value.columns)
+    assert table[["ジャンル違い", "好みでない"]].to_dict("records") == [{"ジャンル違い": 1, "好みでない": 0}]
 
 
 def unapplied_notices(at: AppTest) -> list[str]:
