@@ -237,6 +237,26 @@ def test_unapplied_notice_for_circle_conditions(demo: sqlite3.Connection) -> Non
     assert not unapplied(at)
 
 
+def test_circle_inputs_survive_switching_creation_method(demo: sqlite3.Connection) -> None:
+    save_jev_positions(demo, [(0.6, 0.25), (0.7, 0.25), (0.6, 0.6)])
+    at = run_view("playlist_page")
+    at.radio(key="pl_method").set_value(CreationMethod.CIRCLE).run()
+    at.selectbox(key="pl_center").set_value(Mood.FOCUS).run()
+    at.slider(key="pl_radius").set_value(4.0).run()
+    at.radio(key="pl_cap").set_value("曲数").run()
+    click(at, "プレイリストを生成")
+    assert not unapplied(at)
+
+    # 別の作成方法を選んでいる間は円の入力欄を表示しないが、円に戻すと入力していた値が残っている
+    at.radio(key="pl_method").set_value(CreationMethod.MOOD).run()
+    assert unapplied(at)
+    at.radio(key="pl_method").set_value(CreationMethod.CIRCLE).run()
+    assert at.selectbox(key="pl_center").value == Mood.FOCUS
+    assert at.slider(key="pl_radius").value == 4.0
+    assert at.radio(key="pl_cap").value == "曲数"
+    assert not unapplied(at)
+
+
 def unapplied(at: AppTest) -> list[str]:
     return [i.value for i in at.info if "変更した条件はまだ曲一覧に反映されていません" in i.value]
 

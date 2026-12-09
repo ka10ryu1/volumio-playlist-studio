@@ -168,6 +168,12 @@ def unapplied_changes(
     return [label for label, value in after.items() if label in before and before[label] != value]
 
 
+def unapplied_message(changes: list[str]) -> str:
+    """`unapplied_changes` で見つかった違いを、未反映であることを伝える文にする。"""
+    detail = f"（{'、'.join(changes)}）" if changes else ""
+    return f"変更した条件はまだ曲一覧に反映されていません{detail}。"
+
+
 def _effective(request: Request) -> Request:
     """選曲結果に影響しない値を固定値に置き換えた条件。比較だけに使う。"""
     if request.genre_mode == GenreMode.ALL:

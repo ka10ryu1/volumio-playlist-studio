@@ -15,6 +15,7 @@ from streamlit.testing.v1 import AppTest
 
 from volumio_playlist_studio.jobs import BackgroundJob
 from volumio_playlist_studio.models import Mood
+from volumio_playlist_studio.playlist import ChildrenMode, CreationMethod
 from volumio_playlist_studio.sample_data import DEMO_LIBRARY_ROOT, load_demo_library
 from volumio_playlist_studio.storage import settings_store
 from volumio_playlist_studio.storage.database import transaction
@@ -310,6 +311,97 @@ def test_playlist_round_trip_keeps_unsaved_inputs_and_draft(demo: sqlite3.Connec
     assert draft_titles(at) == before
     # 画面移動では再生成せず、戻った後も未反映の条件として同じ案内を表示する
     assert [i.value for i in at.info if "まだ曲一覧に反映されていません" in i.value] == unapplied
+
+
+def test_playlist_round_trip_keeps_track_selected_for_reordering(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    click(at, "プレイリストを生成")
+    first = at.selectbox(key="pl_edit_track").value
+    at.selectbox(key="pl_edit_track").select_index(1).run()
+    second = at.selectbox(key="pl_edit_track").value
+    assert second not in (None, first)
+
+    navigate(at, "settings")
+    navigate(at, "playlist")
+
+    # 戻った後も、並べ替える曲として選んでいた 2 曲目が選ばれたままになっている
+    assert at.selectbox(key="pl_edit_track").value == second
+
+
+def test_playlist_round_trip_keeps_detail_options(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    click(at, "プレイリストを生成")
+    at.slider(key="pl_duration").set_value(90).run()
+    at.radio(key="pl_children").set_value(ChildrenMode.INCLUDE).run()
+    at.number_input(key="pl_min_track_sec").set_value(30).run()
+    at.slider(key="pl_novelty").set_value(0.8).run()
+    at.slider(key="pl_randomness").set_value(0.9).run()
+    at.checkbox(key="pl_artist").uncheck().run()
+    at.checkbox(key="pl_duplicates").uncheck().run()
+    at.checkbox(key="pl_smooth").uncheck().run()
+    unapplied = unapplied_notices(at)
+    assert unapplied
+
+    navigate(at, "settings")
+    navigate(at, "playlist")
+
+    # 作成方法によらず表示する詳細設定も、画面を往復した後に入力した値のまま残り、未反映の案内も変わらない
+    assert at.slider(key="pl_duration").value == 90
+    assert at.radio(key="pl_children").value == ChildrenMode.INCLUDE
+    assert at.number_input(key="pl_min_track_sec").value == 30
+    assert at.slider(key="pl_novelty").value == 0.8
+    assert at.slider(key="pl_randomness").value == 0.9
+    assert not at.checkbox(key="pl_artist").value
+    assert not at.checkbox(key="pl_duplicates").value
+    assert not at.checkbox(key="pl_smooth").value
+    assert unapplied_notices(at) == unapplied
+
+
+def test_playlist_round_trip_keeps_circle_conditions(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    at.radio(key="pl_method").set_value(CreationMethod.CIRCLE).run()
+    at.selectbox(key="pl_center").set_value(Mood.FOCUS).run()
+    at.slider(key="pl_radius").set_value(4.0).run()
+    at.radio(key="pl_cap").set_value("曲数").run()
+    click(at, "プレイリストを生成")
+    assert not unapplied_notices(at)
+
+    navigate(at, "settings")
+    navigate(at, "playlist")
+
+    # 円で選ぶ条件は、画面を往復しても生成時のまま残り、未反映とは表示しない
+    assert at.radio(key="pl_method").value == CreationMethod.CIRCLE
+    assert at.selectbox(key="pl_center").value == Mood.FOCUS
+    assert at.slider(key="pl_radius").value == 4.0
+    assert at.radio(key="pl_cap").value == "曲数"
+    assert not unapplied_notices(at)
+
+
+def test_playlist_round_trip_keeps_artist_conditions(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    at.radio(key="pl_method").set_value(CreationMethod.ARTIST).run()
+    at.multiselect(key="pl_artist_names").set_value(["Example Jazz Trio"]).run()
+    at.selectbox(key="pl_artist_mood").set_value(Mood.FOCUS).run()
+    click(at, "プレイリストを生成")
+    assert not unapplied_notices(at)
+
+    navigate(at, "settings")
+    navigate(at, "playlist")
+
+    # アーティストで選ぶ条件は、画面を往復しても生成時のまま残り、未反映とは表示しない
+    assert at.radio(key="pl_method").value == CreationMethod.ARTIST
+    assert at.multiselect(key="pl_artist_names").value == ["Example Jazz Trio"]
+    assert at.selectbox(key="pl_artist_mood").value == Mood.FOCUS
+    assert not unapplied_notices(at)
+
+
+def unapplied_notices(at: AppTest) -> list[str]:
+    """条件が曲一覧に未反映であることの案内。"""
+    return [i.value for i in at.info if "まだ曲一覧に反映されていません" in i.value]
 
 
 def test_playlist_page_opens_manage_page_after_saving(demo: sqlite3.Connection) -> None:
