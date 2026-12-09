@@ -26,6 +26,7 @@ from volumio_playlist_studio.playlist import (
     GenerationResult,
     PlaylistRequest,
     Shortfall,
+    eligible_candidates,
     generate_playlist,
 )
 
@@ -124,7 +125,7 @@ def generate_artist_playlist(
     """
     request.validate(defaults)
     keys = {artist_key(a) for a in request.artists}
-    matched = [c for c in candidates if _track_artist_key(c.track) in keys]
+    matched = _matching(candidates, request)
     # アーティストが 1 組だけなら連続は避けようがないため、連続を避けられない旨の警告を出さない
     base_request = request if len(keys) > 1 else replace(request, avoid_same_artist=False)
     disc_counts = None if request.album_limit is None else album_work_disc_counts(c.track for c in candidates)
@@ -134,6 +135,23 @@ def generate_artist_playlist(
         shortfall = replace(shortfall, suggestions=[*_suggestions(request, shortfall), *shortfall.suggestions])
 
     return GenerationResult(request=request, tracks=base.tracks, shortfall=shortfall, warnings=base.warnings)
+
+
+def eligible_artist_candidates(
+    candidates: list[Candidate], request: ArtistRequest, defaults: PlaylistDefaults
+) -> list[Candidate]:
+    """指定したアーティストの曲のうち、年代の条件を除いた条件に合う候補を返す（`playlist.eligible_candidates`）。
+
+    Raises:
+        ValueError: 条件が不正な場合。
+    """
+    return eligible_candidates(_matching(candidates, request), request, defaults)
+
+
+def _matching(candidates: list[Candidate], request: ArtistRequest) -> list[Candidate]:
+    """指定したアーティストの曲。"""
+    keys = {artist_key(a) for a in request.artists}
+    return [c for c in candidates if _track_artist_key(c.track) in keys]
 
 
 def _suggestions(request: ArtistRequest, shortfall: Shortfall) -> list[str]:

@@ -8,6 +8,7 @@ from dataclasses import replace
 
 from volumio_playlist_studio.albums import album_track_limit
 from volumio_playlist_studio.artist_playlist import ArtistRequest, artist_key
+from volumio_playlist_studio.eras import EraCondition, era_label
 from volumio_playlist_studio.gui.widgets import genre_label
 from volumio_playlist_studio.models import (
     CLASSIFICATION_SOURCE_LABELS,
@@ -73,6 +74,9 @@ def condition_summary(request: Request) -> str:
     else:
         parts.append(items["長さ"])
 
+    if request.era is not None:
+        parts.append(era_label(request.era))
+
     parts.append(items["ジャンル"])
     if request.album_limit is not None:
         parts.append(f"同じアルバムは CD 1 枚 {request.album_limit} 曲まで")
@@ -117,6 +121,7 @@ def condition_items(request: Request, source: ClassificationSource | None) -> li
         genres += f"（{'、'.join(genre_label(g) for g in request.genres)}）"
 
     items += [
+        ("年代", _era_item(request.era)),
         ("ジャンル", genres),
         ("子供向けの曲", CHILDREN_MODE_LABELS[request.children_mode]),
         ("短い曲を除外", f"{request.min_track_sec} 秒未満" if request.min_track_sec else "しない"),
@@ -187,6 +192,10 @@ def _effective(request: Request) -> Request:
         # ジャンルの順序は、混ぜる場合に交互に取り出す順としてだけ使う（`playlist.ranked_order`）
         request = replace(request, genres=tuple(sorted(set(request.genres))))
 
+    if request.era is not None:
+        # 年代の選択の順序は、選ばれる曲に影響しない
+        request = replace(request, era=replace(request.era, decades=tuple(sorted(set(request.era.decades)))))
+
     if not _uses_preferences(request):
         request = replace(request, novelty=0.0, randomness=0.0)
 
@@ -230,6 +239,10 @@ def _length_label(duration_min: int | None, track_count: int | None) -> str:
         return f"{track_count} 曲"
 
     return "なし"
+
+
+def _era_item(era: EraCondition | None) -> str:
+    return "指定しない" if era is None else f"{era_label(era)}（タグの年）"
 
 
 def _album_limit_label(album_limit: int | None) -> str:

@@ -13,6 +13,7 @@ import pytest
 from streamlit.proto.SelectWidgetFilterMode_pb2 import SelectWidgetFilterMode
 from streamlit.testing.v1 import AppTest
 
+from volumio_playlist_studio.eras import EraMode
 from volumio_playlist_studio.jobs import BackgroundJob
 from volumio_playlist_studio.models import Mood
 from volumio_playlist_studio.playlist import ChildrenMode, CreationMethod
@@ -402,6 +403,29 @@ def test_playlist_round_trip_keeps_artist_conditions(demo: sqlite3.Connection) -
     assert at.multiselect(key="pl_artist_names").value == ["Example Jazz Trio"]
     assert at.selectbox(key="pl_artist_mood").value == Mood.FOCUS
     assert not unapplied_notices(at)
+
+
+def test_playlist_round_trip_keeps_era_conditions(demo: sqlite3.Connection) -> None:
+    at = AppTest.from_file(APP, default_timeout=TIMEOUT).run()
+    navigate(at, "playlist")
+    at.selectbox(key="pl_era_mode").set_value(EraMode.ONLY).run()
+    # サンプルデータの年は 2000〜2009 年
+    at.pills(key="pl_era_decades").set_value([2000]).run()
+    at.toggle(key="pl_era_by_range").set_value(True).run()
+    at.number_input(key="pl_era_from").set_value(2003).run()
+    click(at, "プレイリストを生成")
+    assert not unapplied_notices(at)
+
+    navigate(at, "settings")
+    navigate(at, "playlist")
+
+    # 年の範囲と、範囲で指定している間は表示しない年代の選択も、画面を往復した後に残る
+    assert at.selectbox(key="pl_era_mode").value == EraMode.ONLY
+    assert at.toggle(key="pl_era_by_range").value
+    assert (at.number_input(key="pl_era_from").value, at.number_input(key="pl_era_to").value) == (2003, 2009)
+    assert not unapplied_notices(at)
+    at.toggle(key="pl_era_by_range").set_value(False).run()
+    assert at.pills(key="pl_era_decades").value == [2000]
 
 
 def test_playlist_round_trip_keeps_last_exclusion_undoable(demo: sqlite3.Connection) -> None:

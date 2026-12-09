@@ -195,6 +195,11 @@ class PlaylistDefaults:
     min_album_limit: int = 1
     max_album_limit: int = 10
     default_album_limit: int = 2
+    # 年代を「多めにする」場合に、指定した年代から選ぶ曲数（または再生時間）の割合（%。issue #65）
+    era_prefer_percent: int = 70
+    # 年代の条件に指定できる年。タグから読む年は 4 桁の数字（`tags._parse_year`）
+    min_era_year: int = 1000
+    max_era_year: int = 9999
 
 
 @dataclass(frozen=True)

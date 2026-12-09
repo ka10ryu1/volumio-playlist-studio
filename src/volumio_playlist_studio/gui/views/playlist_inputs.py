@@ -1,21 +1,25 @@
 """プレイリスト作成画面の「1. 選曲の条件」の入力欄。
 
-作成方法（雰囲気と長さ、マップの円、アーティスト）ごとの条件の欄と、共通の長さ・詳細設定の入力欄を表示し、
+作成方法（雰囲気と長さ、マップの円、アーティスト）ごとの条件の欄と、共通の長さ・年代・詳細設定の入力欄を表示し、
 入力から生成条件（`playlist_conditions.Request`）を組み立てる。生成と、条件が足りない場合の警告・条件を緩和した
 再生成は `playlist_page.py` で行う。
 
 入力欄には `persist_state="session"` を付け、表示しない間（ほかの作成方法を選んでいる間や、ほかの画面を開いている間）も
 Streamlit に値を保持させる。曲の編集やページ移動で、未生成の条件も失わないようにするため。
+
+年代の欄（issue #65）には、年代ごとに、ほかの入力中の条件（雰囲気・円・アーティスト・ジャンルなど）に合う候補の
+曲数を添える。そのため、年代の欄の場所だけを先に確保し、詳細設定を読んでから描く。
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 
 import streamlit as st
 
 from volumio_playlist_studio.albums import album_track_limit
-from volumio_playlist_studio.artist_playlist import ArtistRequest, list_artists
+from volumio_playlist_studio.artist_playlist import ArtistRequest, eligible_artist_candidates, list_artists
 from volumio_playlist_studio.config import PlaylistDefaults
 from volumio_playlist_studio.gui.context import PageContext
 from volumio_playlist_studio.gui.views import mood_map_panel
@@ -25,6 +29,7 @@ from volumio_playlist_studio.gui.views.playlist_conditions import (
     unapplied_changes,
     unapplied_message,
 )
+from volumio_playlist_studio.gui.views.playlist_era import EraInput, era_input
 from volumio_playlist_studio.gui.views.playlist_save import manage_button
 from volumio_playlist_studio.gui.views.playlist_state import current_result, generation_source
 from volumio_playlist_studio.gui.widgets import format_duration, genre_label
@@ -40,6 +45,8 @@ from volumio_playlist_studio.mood_map import (
     MOOD_POSITIONS,
     CircleRequest,
     album_limited_message,
+    circle_candidates,
+    era_limited_message,
     select_circle_tracks,
 )
 from volumio_playlist_studio.playlist import (
@@ -52,6 +59,7 @@ from volumio_playlist_studio.playlist import (
     CreationMethod,
     GenreMode,
     PlaylistRequest,
+    eligible_candidates,
     total_duration,
 )
 
@@ -157,7 +165,7 @@ def conditions_panel(
         if method == CreationMethod.ARTIST:
             return _artist_conditions(defaults, ctx, candidates)
 
-        return _mood_conditions(defaults, ctx)
+        return _mood_conditions(defaults, ctx, candidates)
 
 
 def mood_map(candidates: list[Candidate], custom_moods: list[CustomMood]) -> None:
@@ -180,7 +188,7 @@ def apply_genre_condition(genre: Genre) -> None:
     st.session_state[_GENRES_KEY] = [genre]
 
 
-def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext) -> Conditions:
+def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext, candidates: list[Candidate]) -> Conditions:
     mood = st.selectbox(
         "雰囲気",
         PLAYLIST_MOODS,
@@ -194,8 +202,10 @@ def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext) -> Conditions
     )
     duration, count = _length_inputs(defaults, mode=length)
     by_count = length == _CAP_COUNT
+    era_area = st.container()
     options = _detail_options(defaults, ctx, ranking="適合度順", preference_note=None)
     if mood is None or not _genres_selected(options):
+        era_input(era_area, defaults, candidates, None, prefer_note=None)
         return _submit(ctx, None, options, missing=None if mood is not None else "雰囲気を選んでください。")
 
     current = PlaylistRequest(
@@ -214,7 +224,10 @@ def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext) -> Conditions
         smooth_order=options.smooth_order,
         seed=options.seed,
     )
-    return _submit(ctx, current, options, missing=None)
+    era = era_input(
+        era_area, defaults, candidates, partial(eligible_candidates, candidates, current, defaults), prefer_note=None
+    )
+    return _submit(ctx, _with_era(current, era), options, missing=era.missing)
 
 
 def _circle_conditions(
@@ -266,6 +279,7 @@ def _circle_conditions(
     st.caption("上限を付けると、円の中の曲から中心に近い順に、上限を超えない範囲で選びます。")
     # 同じアルバムの曲数の上限は下の詳細設定で入力するため、読んでから上限の欄の近くに説明を出す
     album_note = st.container()
+    era_area = st.container()
     options = _detail_options(
         defaults,
         ctx,
@@ -284,7 +298,7 @@ def _circle_conditions(
             icon=":material/album:",
         )
 
-    request = None
+    request: CircleRequest | None = None
     if center is not None and _genres_selected(options):
         request = CircleRequest(
             mood=center,
@@ -304,6 +318,19 @@ def _circle_conditions(
             seed=options.seed,
         )
 
+    era = era_input(
+        era_area,
+        defaults,
+        candidates,
+        None if request is None else partial(circle_candidates, candidates, request, defaults),
+        prefer_note=(
+            "上限なしでは円の中の曲をすべて選ぶため、「多めにする」は使いません。"
+            "上限（再生時間か曲数）を付けると使えます。"
+            if cap == _CAP_NONE
+            else None
+        ),
+    )
+    request = _with_era(request, era)
     with map_area:
         if request is None:
             mood_map_panel.render(candidates, custom_moods, selected=center)
@@ -315,9 +342,14 @@ def _circle_conditions(
             if selection.album_limited:
                 st.caption(album_limited_message(selection.album_limited))
 
+            if selection.era_limited:
+                st.caption(era_limited_message(selection.era_limited))
+
             mood_map_panel.render(candidates, custom_moods, (request, chosen), selected=center)
 
-    return _submit(ctx, request, options, missing="円の中心にする雰囲気を選んでください。" if center is None else None)
+    return _submit(
+        ctx, request, options, missing="円の中心にする雰囲気を選んでください。" if center is None else era.missing
+    )
 
 
 def _artist_conditions(defaults: PlaylistDefaults, ctx: PageContext, candidates: list[Candidate]) -> Conditions:
@@ -354,8 +386,10 @@ def _artist_conditions(defaults: PlaylistDefaults, ctx: PageContext, candidates:
     )
     duration, count = _length_inputs(defaults, mode=length)
     by_count = length == _CAP_COUNT
+    era_area = st.container()
     options = _detail_options(defaults, ctx, ranking="適合度順", preference_note=None)
     if not selected or not _genres_selected(options):
+        era_input(era_area, defaults, candidates, None, prefer_note=None)
         return _submit(ctx, None, options, missing=None if selected else "アーティストを 1 つ以上選んでください。")
 
     current = ArtistRequest(
@@ -375,7 +409,14 @@ def _artist_conditions(defaults: PlaylistDefaults, ctx: PageContext, candidates:
         smooth_order=options.smooth_order,
         seed=options.seed,
     )
-    return _submit(ctx, current, options, missing=None)
+    era = era_input(
+        era_area,
+        defaults,
+        candidates,
+        partial(eligible_artist_candidates, candidates, current, defaults),
+        prefer_note=None,
+    )
+    return _submit(ctx, _with_era(current, era), options, missing=era.missing)
 
 
 def _center_options(custom_moods: list[CustomMood]) -> dict[str, Mood | CustomMood]:
@@ -417,6 +458,14 @@ def _length_inputs(defaults: PlaylistDefaults, *, mode: str | None) -> tuple[int
         st.caption("再生時間で選曲します。曲数の値は使いません。")
 
     return int(duration), int(count)
+
+
+def _with_era[R: PlaylistRequest | CircleRequest](request: R | None, era: EraInput) -> R | None:
+    """入力中の条件に年代の条件を加える。年代の入力が足りない場合は None（条件を組み立てられない）。"""
+    if request is None or era.missing is not None:
+        return None
+
+    return replace(request, era=era.condition)
 
 
 def _detail_options(

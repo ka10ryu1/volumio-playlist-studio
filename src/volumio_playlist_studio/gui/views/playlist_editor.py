@@ -2,8 +2,8 @@
 
 生成した曲の並び替え・追加・除外と、今の曲一覧を生成した条件の表示を行う。曲ごとの再生・除外の一覧
 （除外の理由は評価データとして DB に記録する）と、直前の除外の取り消しは `playlist_tracks.py` に置く。
-曲数・アルバム数と、同じアルバムの曲数の上限を超えたアルバムの案内は、編集後の曲の並びから毎回求める
-（手動で追加する曲は上限に関係なく追加できるため）。
+曲数・アルバム数と、同じアルバムの曲数の上限を超えたアルバムの案内、年代を指定して生成した場合の年代の内訳は、
+編集後の曲の並びから毎回求める（手動で追加する曲は上限や年代に関係なく追加できるため）。
 編集中の曲の並びはセッション状態（`playlist_state.py`）にだけ持ち、プレイリストとしての保存は「3. 保存」タブで行う。
 """
 
@@ -11,6 +11,8 @@ import streamlit as st
 
 from volumio_playlist_studio.albums import album_overruns, album_work_disc_counts, count_albums
 from volumio_playlist_studio.catalog import load_candidates
+from volumio_playlist_studio.config import PlaylistDefaults
+from volumio_playlist_studio.eras import EraCondition, EraMode, era_breakdown, era_span_label
 from volumio_playlist_studio.gui.context import PageContext
 from volumio_playlist_studio.gui.views.playlist_conditions import (
     Request,
@@ -66,6 +68,7 @@ def draft_editor(ctx: PageContext, candidates: list[Candidate], result: Result, 
         f"{count_albums(t.track for t in draft)} アルバム{note}"
     )
     _generation_conditions(request, source, changes)
+    _era_notice(draft, request.era)
     _album_limit_notice(draft, candidates, request.album_limit)
     # 最後の 1 曲を除外して曲がなくなった場合も取り消せるよう、曲一覧の有無によらず表示する
     if undo_notice(ctx):
@@ -142,6 +145,22 @@ def _generation_conditions(request: Request, source: ClassificationSource, chang
         # アーティスト名などタグ由来の文字列を含むため、Markdown として解釈させない
         st.text("\n".join(lines))
         st.caption("保存すると、条件の欄の入力ではなく、この条件と分類結果の種類を記録します。")
+
+
+def _era_notice(draft: list[SelectedTrack], era: EraCondition | None) -> None:
+    """年代を指定して生成した場合に、編集後の曲の並びの年代の内訳（曲数・割合と年が不明な曲数）を示す。"""
+    if era is None or not draft:
+        return
+
+    counts = era_breakdown((t.track for t in draft), era)
+    by_count = round(100 * counts.matched / len(draft))
+    by_time = f"・再生時間の {round(100 * counts.matched_sec / counts.total_sec)}%" if counts.total_sec else ""
+    # 目安を併せて示し、指定した年代の曲が足りずにほかの年代で埋めたかどうかを判断できるようにする
+    target = f"。「多めにする」の目安は {PlaylistDefaults().era_prefer_percent}%" if era.mode == EraMode.PREFER else ""
+    st.caption(
+        f"タグの年に基づく年代: {era_span_label(era)} {counts.matched} 曲（曲数の {by_count}%{by_time}{target}）・"
+        f"それ以外の年代 {counts.others} 曲・年が不明 {counts.unknown} 曲"
+    )
 
 
 def _album_limit_notice(draft: list[SelectedTrack], library: list[Candidate], album_limit: int | None) -> None:
