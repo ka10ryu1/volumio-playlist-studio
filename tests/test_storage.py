@@ -34,6 +34,7 @@ from volumio_playlist_studio.storage.evaluations import (
 from volumio_playlist_studio.storage.exclusions import (
     ExclusionReason,
     TrackExclusion,
+    delete_exclusion,
     list_exclusions,
     record_exclusion,
 )
@@ -368,6 +369,56 @@ def test_exclusions_keep_reason_and_snapshot_of_used_classification(
 
 def test_exclusions_are_empty_by_default(db: sqlite3.Connection) -> None:
     assert list_exclusions(db) == []
+
+
+def test_delete_exclusion_removes_only_record_with_given_id(db: sqlite3.Connection) -> None:
+    a, b = _add(db, "a.flac"), _add(db, "b.flac")
+    record_exclusion(db, TrackExclusion(a, ExclusionReason.PREFERENCE, None, "rules", None, {}))
+    record_exclusion(db, TrackExclusion(b, ExclusionReason.PREFERENCE, None, "rules", None, {}))
+    latest = record_exclusion(db, TrackExclusion(a, ExclusionReason.GENRE_MISMATCH, None, "rules", None, {}))
+
+    # 同じ曲を以前に除外した記録や、ほかの曲の記録は残す
+    delete_exclusion(db, latest, a, ExclusionReason.GENRE_MISMATCH)
+
+    assert [(e.track_id, e.reason) for e in list_exclusions(db)] == [
+        (a, ExclusionReason.PREFERENCE),
+        (b, ExclusionReason.PREFERENCE),
+    ]
+
+
+def test_delete_exclusion_rejects_missing_record_without_deleting_others(db: sqlite3.Connection) -> None:
+    a = _add(db, "a.flac")
+    record_exclusion(db, TrackExclusion(a, ExclusionReason.GENRE_MISMATCH, None, "rules", None, {}))
+    removed = record_exclusion(db, TrackExclusion(a, ExclusionReason.PREFERENCE, None, "rules", None, {}))
+    delete_exclusion(db, removed, a, ExclusionReason.PREFERENCE)
+
+    # 削除済みの記録をもう一度削除しようとしても、ほかの記録は消さずに失敗させる
+    with pytest.raises(ValueError, match="not found"):
+        delete_exclusion(db, removed, a, ExclusionReason.PREFERENCE)
+
+    assert [e.reason for e in list_exclusions(db)] == [ExclusionReason.GENRE_MISMATCH]
+
+
+@pytest.mark.parametrize(
+    ("other_track", "reason"),
+    [(True, ExclusionReason.GENRE_MISMATCH), (False, ExclusionReason.PREFERENCE)],
+    ids=["other-track", "other-reason"],
+)
+def test_delete_exclusion_keeps_other_record_that_reused_id(
+    db: sqlite3.Connection, other_track: bool, reason: ExclusionReason
+) -> None:
+    a, b = _add(db, "a.flac"), _add(db, "b.flac")
+    removed = record_exclusion(db, TrackExclusion(a, ExclusionReason.GENRE_MISMATCH, None, "rules", None, {}))
+    delete_exclusion(db, removed, a, ExclusionReason.GENRE_MISMATCH)
+    # 最も新しい記録を削除した後に追加した記録は、同じ ID になる
+    track = b if other_track else a
+    assert record_exclusion(db, TrackExclusion(track, reason, None, "rules", None, {})) == removed
+
+    # 先に削除した除外を取り消し直そうとしても、ID を再利用した別の記録は消さない
+    with pytest.raises(ValueError, match="not found"):
+        delete_exclusion(db, removed, a, ExclusionReason.GENRE_MISMATCH)
+
+    assert [(e.track_id, e.reason) for e in list_exclusions(db)] == [(track, reason)]
 
 
 def test_record_error_keeps_only_latest_unresolved_error_per_track_and_stage(db: sqlite3.Connection) -> None:
