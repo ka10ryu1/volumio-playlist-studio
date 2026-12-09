@@ -28,6 +28,7 @@
 - `JEV_QUESTION_VERSION`: Jev の質問文・候補・特徴量の区分を変えたとき
 - `JEV_MOOD_QUESTION_VERSION`: 自由記述の雰囲気（`custom_mood.py`）の質問文を変えたとき。属性の基準（`classify/jev.py` の `ATTRIBUTE_QUESTIONS`）は共有しているため、基準を変えたときは両方を更新する
 - `JEV_ALBUM_QUESTION_VERSION`: 子供向けのアルバムの判定（`classify/children.py`）の質問文・送る項目を変えたとき（更新すると全アルバムが再判定の対象になる）
+- `TAG_READ_VERSION`: タグの読み取り方法（読む項目や解釈）を変えたとき（更新すると次のスキャンで全曲のタグを読み直す。音響解析はやり直さない）
 
 ### リリースノート
 
