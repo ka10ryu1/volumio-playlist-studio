@@ -38,8 +38,6 @@ def main() -> None:
         if lan is not None and not require_pin(lan, remote_ip):
             return
 
-        playlist_page.preserve_inputs()
-
         def open_playlist(genre: Genre | None) -> None:
             playlist_page.suggest_genre(genre)
             st.switch_page(pages[2])
