@@ -32,7 +32,10 @@ _SAMPLE_RATE = 22050
 
 @dataclass(frozen=True)
 class _Style:
-    """架空の楽曲の作風。音響特徴量を生成するときの中心値。"""
+    """架空の楽曲の作風。音響特徴量を生成するときの中心値と、アルバムの年。
+
+    年は、年代の条件を試せるよう作風に合わせて複数の年代に散らす。`None` は年のタグがない曲。
+    """
 
     genre_tag: str
     tempo: float
@@ -40,19 +43,20 @@ class _Style:
     centroid: float
     onset_rate: float
     loudness_variation: float
+    year: int | None
 
 
 _STYLES: tuple[tuple[str, _Style], ...] = (
-    ("サンプル弦楽団", _Style("Classical", 72, -28, 1300, 0.9, 5.5)),
-    ("Demo Quiet Piano", _Style("New Age", 66, -30, 1100, 0.7, 2.0)),
-    ("架空のアンビエント工房", _Style("Ambient", 80, -32, 1000, 0.5, 1.5)),
-    ("Example Jazz Trio", _Style("Jazz", 110, -20, 1900, 2.4, 3.5)),
-    ("テスト・ポップス", _Style("J-Pop", 124, -12, 2600, 3.6, 2.5)),
-    ("Placeholder Rockers", _Style("Rock", 140, -10, 3000, 4.3, 3.0)),
-    ("ダミー電子音楽隊", _Style("Techno", 128, -9, 2900, 4.8, 1.5)),
-    ("Fictional Folk Duo", _Style("Acoustic", 96, -22, 1700, 1.8, 2.5)),
-    ("サンプル・ビーツ", _Style("Hip Hop", 92, -11, 2200, 3.0, 1.8)),
-    ("ジャンル不明の演奏家", _Style("", 105, -18, 2000, 2.2, 2.8)),
+    ("サンプル弦楽団", _Style("Classical", 72, -28, 1300, 0.9, 5.5, 1978)),
+    ("Demo Quiet Piano", _Style("New Age", 66, -30, 1100, 0.7, 2.0, 1988)),
+    ("架空のアンビエント工房", _Style("Ambient", 80, -32, 1000, 0.5, 1.5, 1994)),
+    ("Example Jazz Trio", _Style("Jazz", 110, -20, 1900, 2.4, 3.5, 1972)),
+    ("テスト・ポップス", _Style("J-Pop", 124, -12, 2600, 3.6, 2.5, 2003)),
+    ("Placeholder Rockers", _Style("Rock", 140, -10, 3000, 4.3, 3.0, 1985)),
+    ("ダミー電子音楽隊", _Style("Techno", 128, -9, 2900, 4.8, 1.5, 1997)),
+    ("Fictional Folk Duo", _Style("Acoustic", 96, -22, 1700, 1.8, 2.5, 2012)),
+    ("サンプル・ビーツ", _Style("Hip Hop", 92, -11, 2200, 3.0, 1.8, 2019)),
+    ("ジャンル不明の演奏家", _Style("", 105, -18, 2000, 2.2, 2.8, None)),
 )
 _TRACKS_PER_ARTIST = 6
 
@@ -101,7 +105,7 @@ def load_demo_library(conn: sqlite3.Connection, seed: int = 0) -> int:
                     artist=artist,
                     album=f"サンプルアルバム {artist_index + 1}",
                     genre=style.genre_tag or None,
-                    year=2000 + artist_index,
+                    year=style.year,
                     track_number=number,
                     duration_sec=float(rng.integers(150, 420)),
                     bitrate=900_000,
