@@ -88,6 +88,9 @@ ARTIST_EXAMPLES = ("Example Jazz Trio", "Fictional Folk Duo")
 # 同じアルバムの曲数の上限（CD 1 枚の場合）。入力欄の初期値と同じ値で、枚数ごとの計算結果も撮る
 ALBUM_LIMIT = 2
 ALBUM_LIMIT_SUMMARY = "1 枚：2 曲／2 枚組：合計 3 曲／3 枚組：合計 4 曲"
+# 年代の条件の例。「多めにする」で、既定の雰囲気（リラックス）に合う曲が多い年代を複数選ぶ
+ERA_DECADES = (1970, 1980)
+ERA_SUMMARY = "指定中: 1970・1980 年代を多め"
 # サンプルデータの曲名（「サンプル曲 <アルバムの番号>-<曲番号>」）から、アルバムの番号までを取り出す
 DEMO_TITLE_ALBUM = re.compile(r"\d+\. (?P<album>サンプル曲 \d+-)\d+ — ")
 # Jev を使う入力欄を表示するためだけの架空の API キー。実在のキーではなく、Jev には送らない
@@ -786,6 +789,30 @@ def capture_album_limit(page: Page, base_url: str, output_dir: Path) -> None:
     save_full_page(page, output_dir / "playlist-album-limit-edit.png")
 
 
+def capture_era(page: Page, base_url: str, output_dir: Path) -> None:
+    """年代を「多めにする」で複数選んだ条件の欄と、生成後の年代の内訳を撮る。
+
+    サンプルデータの年は複数の年代に分かれ、年のタグがない曲もあるため、年代ごとの曲数と年が不明な曲数が表示される。
+    """
+    open_page(page, base_url, "playlist")
+    fill_seed(page)
+    page.get_by_label("年代（タグの年）", exact=True).click()
+    page.get_by_role("option", name="多めにする", exact=True).click()
+    wait_for_app(page)
+    for decade in ERA_DECADES:
+        # 年代の選択肢には条件に合う曲数が付くため、年代の部分だけで探す
+        page.get_by_role("button", name=re.compile(rf"^{decade} 年代（")).click()
+        wait_for_app(page)
+
+    expect(page.get_by_text(ERA_SUMMARY, exact=False)).to_be_visible()
+    save_full_page(page, output_dir / "playlist-era.png")
+
+    page.get_by_role("button", name="プレイリストを生成").click()
+    wait_for_app(page)
+    expect(page.get_by_text("タグの年に基づく年代:", exact=False)).to_be_visible()
+    save_full_page(page, output_dir / "playlist-era-edit.png")
+
+
 def select_first_row(page: Page, table: Locator, row_count: int) -> None:
     """表の 1 行目を左端のチェックボックスで選ぶ。
 
@@ -810,6 +837,7 @@ def capture_desktop(browser: Browser, base_url: str, output_dir: Path) -> None:
         capture_pages(context.new_page(), base_url, output_dir, "")
         capture_artist_playlist(context.new_page(), base_url, output_dir)
         capture_album_limit(context.new_page(), base_url, output_dir)
+        capture_era(context.new_page(), base_url, output_dir)
     finally:
         context.close()
 

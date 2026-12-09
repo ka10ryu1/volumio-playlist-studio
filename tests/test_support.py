@@ -246,6 +246,15 @@ def test_demo_library_and_dashboard(db: sqlite3.Connection) -> None:
     assert stats.genre_distribution[UNKNOWN_GENRE_LABEL] == 6  # ジャンルタグのない架空のアーティスト
 
 
+def test_demo_library_spans_several_decades(db: sqlite3.Connection) -> None:
+    """年代の条件をデモで試せるよう、年は複数の年代に分かれ、年のタグがない曲も含む。"""
+    load_demo_library(db)
+    years = [t.year for t in list_tracks(db, DEMO_LIBRARY_ROOT)]
+
+    assert {y // 10 * 10 for y in years if y is not None} == {1970, 1980, 1990, 2000, 2010}
+    assert years.count(None) == 6
+
+
 def test_candidates_prefer_human_corrected_genre(db: sqlite3.Connection) -> None:
     load_demo_library(db)
     track = list_tracks(db, DEMO_LIBRARY_ROOT)[0]
