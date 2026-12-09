@@ -1,8 +1,8 @@
 """プレイリスト作成画面の「2. 曲を編集」タブ。
 
 生成した曲の並び替え・追加・除外と、今の曲一覧を生成した条件の表示を行う。曲ごとの再生・除外の一覧
-（除外の理由は評価データとして DB に記録する）は `playlist_tracks.py` に置く。編集中の曲の並びはセッション状態
-（`playlist_state.py`）にだけ持ち、プレイリストとしての保存は「3. 保存」タブで行う。
+（除外の理由は評価データとして DB に記録する）と、直前の除外の取り消しは `playlist_tracks.py` に置く。
+編集中の曲の並びはセッション状態（`playlist_state.py`）にだけ持ち、プレイリストとしての保存は「3. 保存」タブで行う。
 """
 
 import streamlit as st
@@ -24,7 +24,7 @@ from volumio_playlist_studio.gui.views.playlist_state import (
     generation_source,
     replace_draft,
 )
-from volumio_playlist_studio.gui.views.playlist_tracks import track_list
+from volumio_playlist_studio.gui.views.playlist_tracks import track_list, undo_notice
 from volumio_playlist_studio.gui.widgets import format_duration, track_label
 from volumio_playlist_studio.models import ClassificationSource
 from volumio_playlist_studio.mood_map import DISPLAY_SCALE, CircleRequest
@@ -60,10 +60,13 @@ def draft_editor(ctx: PageContext, candidates: list[Candidate], result: Result, 
     st.subheader(f"{playlist_title(request)}のプレイリスト")
     st.write(f"{len(draft)} 曲・合計 {format_duration(total_duration(draft))}{note}")
     _generation_conditions(request, source, changes)
+    # 最後の 1 曲を除外して曲がなくなった場合も取り消せるよう、曲一覧の有無によらず表示する
+    if undo_notice(ctx):
+        st.rerun()
+
     if draft:
-        remaining = track_list(ctx, draft, request.to_dict(), source)
-        if remaining is not None:
-            _update_draft(remaining)
+        if track_list(ctx, draft, request.to_dict(), source):
+            st.rerun()
 
         _edit_track(draft)
     else:
