@@ -10,6 +10,7 @@ from hypothesis import strategies as st
 
 from volumio_playlist_studio.artist_playlist import ArtistRequest
 from volumio_playlist_studio.config import PlaylistDefaults
+from volumio_playlist_studio.eras import EraCondition, EraMode
 from volumio_playlist_studio.gui.views.playlist_conditions import (
     Request,
     condition_items,
@@ -45,6 +46,7 @@ def test_same_conditions_are_applied() -> None:
         (lambda r: replace(r, children_mode=ChildrenMode.INCLUDE), ["子供向けの曲"]),
         (lambda r: replace(r, min_track_sec=30), ["短い曲を除外"]),
         (lambda r: replace(r, album_limit=2), ["同じアルバムの曲数の上限"]),
+        (lambda r: replace(r, era=EraCondition(EraMode.PREFER, decades=(1990,))), ["年代"]),
         (lambda r: replace(r, novelty=0.8), ["選曲の意外性"]),
         (lambda r: replace(r, randomness=0.9), ["ランダム性"]),
         (lambda r: replace(r, avoid_same_artist=False), ["同じアーティストの連続を避ける"]),
@@ -188,6 +190,7 @@ def test_condition_items_describe_generation() -> None:
         "アーティスト": "Alpha、Beta、Gamma",
         "雰囲気": "集中・作業",
         "長さ": "12 曲",
+        "年代": "指定しない",
         "ジャンル": "指定ジャンルのみ（ロック、ジャズ）",
         "子供向けの曲": "除外する",
         "短い曲を除外": "30 秒未満",
@@ -234,3 +237,34 @@ def test_album_limit_change_is_reported_for_each_method() -> None:
         assert changes(generated, replace(generated)) is None
         assert changes(generated, replace(generated, album_limit=3)) == ["同じアルバムの曲数の上限"]
         assert changes(generated, replace(generated, album_limit=None)) == ["同じアルバムの曲数の上限"]
+
+
+def test_era_is_described_and_compared_for_each_method() -> None:
+    era = EraCondition(EraMode.PREFER, decades=(1990, 2000))
+    requests: list[Request] = [
+        PlaylistRequest(Mood.RELAX, duration_min=60, era=era),
+        CircleRequest(Mood.RELAX, radius=0.25, track_count=10, era=era),
+        ArtistRequest(artists=("Alpha",), duration_min=60, era=era),
+    ]
+    for generated in requests:
+        assert dict(condition_items(generated, None))["年代"] == "1990・2000 年代を多め（タグの年）"
+        assert "・1990・2000 年代を多め・全ジャンル" in condition_summary(generated)
+        # 年代の選択の順序だけの違いは、選ばれる曲に影響しないため反映済みとする
+        assert changes(generated, replace(generated, era=replace(era, decades=(2000, 1990)))) is None
+        assert changes(generated, replace(generated, era=replace(era, mode=EraMode.ONLY))) == ["年代"]
+        assert changes(
+            generated, replace(generated, era=EraCondition(EraMode.PREFER, year_from=1990, year_to=2009))
+        ) == ["年代"]
+        assert changes(generated, replace(generated, era=None)) == ["年代"]
+
+
+@pytest.mark.parametrize(
+    ("era", "expected"),
+    [
+        (EraCondition(EraMode.ONLY, decades=(1980,)), "1980 年代だけ（タグの年）"),
+        (EraCondition(EraMode.ONLY, year_from=1985, year_to=1994), "1985〜1994 年だけ（タグの年）"),
+        (EraCondition(EraMode.PREFER, year_from=1999, year_to=1999), "1999 年を多め（タグの年）"),
+    ],
+)
+def test_era_labels(era: EraCondition, expected: str) -> None:
+    assert dict(condition_items(PlaylistRequest(Mood.RELAX, era=era), None))["年代"] == expected

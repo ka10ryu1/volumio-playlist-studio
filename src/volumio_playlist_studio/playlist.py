@@ -4,17 +4,20 @@
 同じ候補・条件・seed からは常に同じプレイリストを生成する。
 条件に合う曲が足りない場合は自動で条件を緩めず、不足の内訳と緩和案を返して利用者に判断を委ねる。
 同じアルバムの曲数の上限（issue #66）を指定した場合は、曲数・再生時間とは別の条件として、候補が足りなくても破らない。
+年代の条件（issue #65、`eras.py`）は、「この年代だけ」なら候補の絞り込みとして、「多めにする」なら選ぶ順の組み立て
+（`era_phases`）として扱う。どちらもアルバムの上限などほかの条件と併用し、両方を満たす候補から選ぶ。
 """
 
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 
 import numpy as np
 
 from volumio_playlist_studio.albums import AlbumQuota, album_work_disc_counts
 from volumio_playlist_studio.config import PlaylistDefaults
+from volumio_playlist_studio.eras import EraCondition, EraMode, share_count
 from volumio_playlist_studio.models import Attribute, ClassificationResult, Genre, Mood, Track
 
 
@@ -101,6 +104,8 @@ REASON_NO_DURATION = "再生時間が不明"
 REASON_TOO_SHORT = "再生時間が短い"
 REASON_DUPLICATE = "重複"
 REASON_ALBUM_LIMIT = "同じアルバムの曲数の上限"
+REASON_ERA = "指定した年代以外"
+REASON_NO_YEAR = "年が不明"
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,7 @@ class PlaylistRequest:
         min_track_sec: この秒数より短い曲を除外する。0 なら除外しない。
         album_limit: 同じアルバムから選ぶ曲数の、CD 1 枚の場合の上限（N）。複数枚組の上限は
             `albums.album_track_limit` で求める。制限しない場合は None。
+        era: タグの年に基づく年代の条件。指定しない場合は None。
     """
 
     mood: Mood
@@ -134,6 +140,7 @@ class PlaylistRequest:
     children_mode: ChildrenMode = ChildrenMode.EXCLUDE
     min_track_sec: int = 0
     album_limit: int | None = None
+    era: EraCondition | None = None
 
     def validate(self, defaults: PlaylistDefaults) -> None:
         """条件を検証する。
@@ -163,6 +170,7 @@ class PlaylistRequest:
 
         validate_min_track_sec(self.min_track_sec, defaults)
         validate_album_limit(self.album_limit, defaults)
+        validate_era(self.era, defaults, capped=True)
 
     def to_dict(self) -> dict[str, object]:
         """保存用の辞書に変換する。"""
@@ -172,6 +180,7 @@ class PlaylistRequest:
         data["genre_mode"] = self.genre_mode.value
         data["genres"] = [g.value for g in self.genres]
         data["children_mode"] = self.children_mode.value
+        data["era"] = None if self.era is None else self.era.to_dict()
         return data
 
 
@@ -298,6 +307,65 @@ def album_quota(
     return AlbumQuota(album_limit, disc_counts)
 
 
+def validate_era(era: EraCondition | None, defaults: PlaylistDefaults, *, capped: bool) -> None:
+    """年代の条件を検証する。None（指定しない）は常に正しい。
+
+    Args:
+        era: 年代の条件。
+        defaults: 生成の制約。
+        capped: 曲数か再生時間の上限を付けたかどうか。「多めにする」は上限の一部を指定した年代に割り当てるため、
+            上限がなければ指定できない。
+
+    Raises:
+        ValueError: 条件が不正な場合。
+    """
+    if era is None:
+        return
+
+    era.validate(defaults)
+    if era.mode == EraMode.PREFER and not capped:
+        raise ValueError("era preference requires a cap")
+
+
+def era_exclusion(track: Track, era: EraCondition | None) -> str | None:
+    """「この年代だけ」の条件で曲を除外する理由を返す。除外しない場合は None。
+
+    「多めにする」は絞り込まず、選ぶ順（`era_phases`）でだけ扱うため、除外しない。
+    """
+    if era is None or era.mode != EraMode.ONLY or era.matches(track.year):
+        return None
+
+    return REASON_NO_YEAR if track.year is None else REASON_ERA
+
+
+def era_phases(
+    ranked: list[tuple[Candidate, float]], era: EraCondition | None, defaults: PlaylistDefaults
+) -> list[tuple[list[tuple[Candidate, float]], int]]:
+    """選ぶ順に並べた候補を、選ぶ段階ごとに（候補, その段階で埋める上限の割合（%））の組に分ける。
+
+    年代を「多めにする」場合は、指定した年代の曲で上限の約 7 割（`PlaylistDefaults.era_prefer_percent`）まで、
+    次にそれ以外の曲（年が不明な曲を含む）で上限まで選び、まだ足りなければ指定した年代の残りの曲で埋める。
+    それ以外の場合は、すべての候補で上限まで選ぶ 1 段階だけにする。
+    再生時間で選ぶ場合、各段階で 1 曲を加えたときに超えてよい長さは、作成方法ごとの規則を段階の割合に当てはめる
+    （雰囲気・アーティストは段階の目標＋許容幅まで、円は上限の段階の割合まで）。最初の段階で長い曲を加えて、
+    指定した年代の曲だけで上限全体を埋めないようにするため。
+    各段階の中では、元の順（適合度順・中心に近い順。ジャンルを混ぜる場合はジャンルを交互に取り出した順）を保ち、
+    段階の中でジャンルを交互に並べ直すことはしない。
+    後の段階に同じ候補が再び現れるため、選ぶ側は一度判断した候補を飛ばす。
+
+    Args:
+        ranked: 選ぶ順に並べた（候補, スコア）。
+        era: 年代の条件。指定しない場合は None。
+        defaults: 生成の既定値。
+    """
+    if era is None or era.mode != EraMode.PREFER:
+        return [(ranked, 100)]
+
+    preferred = [item for item in ranked if era.matches(item[0].track.year)]
+    others = [item for item in ranked if not era.matches(item[0].track.year)]
+    return [(preferred, defaults.era_prefer_percent), (others, 100), (preferred, 100)]
+
+
 def duration_exclusion(track: Track, *, min_track_sec: int, needs_duration: bool) -> str | None:
     """再生時間の条件で曲を除外する理由を返す。除外しない場合は None。
 
@@ -398,6 +466,25 @@ def generate_playlist(
     )
 
 
+def eligible_candidates(
+    candidates: list[Candidate], request: PlaylistRequest, defaults: PlaylistDefaults
+) -> list[Candidate]:
+    """年代の条件を除いた条件（雰囲気への適合度・ジャンル・子供向け・短い曲の除外など）に合う候補を返す。
+
+    年代の入力欄に、年代ごとの候補の曲数を表示するために使う。条件の緩和は考えない（入力欄にないため）。
+    曲数・再生時間の上限、同じアルバムの曲数の上限、重複は、選ぶときの条件のため考えない。
+
+    Raises:
+        ValueError: 条件が不正な場合。
+    """
+    request = replace(request, era=None)
+    request.validate(defaults)
+    # 乱数は並べ替え用のスコアにだけ使い、絞り込みには影響しない
+    rng = np.random.default_rng(request.seed)
+    scored = _score_candidates(candidates, request, defaults.suitability_threshold, rng, Counter())
+    return [c for c, _, _ in scored]
+
+
 def _score_candidates(
     candidates: list[Candidate],
     request: PlaylistRequest,
@@ -431,6 +518,12 @@ def _score_candidates(
         reason = duration_exclusion(
             candidate.track, min_track_sec=request.min_track_sec, needs_duration=request.duration_min is not None
         )
+        if reason is not None:
+            excluded[reason] += 1
+            continue
+
+        # ほかの条件に合う曲のうち年代が違う曲の数が分かるよう、年代は最後に判定する
+        reason = era_exclusion(candidate.track, request.era)
         if reason is not None:
             excluded[reason] += 1
             continue
@@ -487,37 +580,56 @@ def _select(
     excluded: Counter[str],
     quota: AlbumQuota | None,
 ) -> list[tuple[Candidate, float]]:
-    target_sec = None if request.duration_min is None else request.duration_min * 60.0
-    upper_sec = None if target_sec is None else target_sec + defaults.duration_tolerance_min * 60.0
     chosen: list[tuple[Candidate, float]] = []
     seen_keys: set[str] = set()
+    # 年代を多めにする場合は同じ候補が後の段階に再び現れるため、一度判断した候補は飛ばす（除外の理由を二重に数えない）
+    visited: set[int] = set()
     total = 0.0
 
-    for candidate, fit in ranked_order(scored, request.genre_mode, request.genres):
-        if target_sec is not None and upper_sec is not None:
-            if total >= target_sec:
+    ranked = ranked_order(scored, request.genre_mode, request.genres)
+    for phase, percent in era_phases(ranked, request.era, defaults):
+        # 再生時間で選ぶ場合は、段階の目標に許容幅を加えた長さまでしか伸ばさない。最初の段階（目標の 7 割）で
+        # 長い曲を加え、指定した年代の曲だけで目標全体に達してしまわないようにするため
+        upper_sec = (
+            None
+            if request.duration_min is None
+            else (request.duration_min * percent / 100 + defaults.duration_tolerance_min) * 60.0
+        )
+        for candidate, fit in phase:
+            if candidate.track.id in visited:
+                continue
+
+            if _reached(request, percent, total, len(chosen)):
                 break
 
-            duration = candidate.track.duration_sec or 0.0
-            if total + duration > upper_sec:
+            # 段階の長さに収まらない曲は、後の段階で収まりうるため、判断済みにしない
+            if upper_sec is not None and total + (candidate.track.duration_sec or 0.0) > upper_sec:
                 continue
-        elif request.track_count is not None and len(chosen) >= request.track_count:
-            break
 
-        key = duplicate_key(candidate.track)
-        if request.avoid_duplicates and key in seen_keys:
-            excluded[REASON_DUPLICATE] += 1
-            continue
+            visited.add(candidate.track.id)
 
-        if quota is not None and not quota.try_add(candidate.track):
-            excluded[REASON_ALBUM_LIMIT] += 1
-            continue
+            key = duplicate_key(candidate.track)
+            if request.avoid_duplicates and key in seen_keys:
+                excluded[REASON_DUPLICATE] += 1
+                continue
 
-        seen_keys.add(key)
-        chosen.append((candidate, fit))
-        total += candidate.track.duration_sec or 0.0
+            if quota is not None and not quota.try_add(candidate.track):
+                excluded[REASON_ALBUM_LIMIT] += 1
+                continue
+
+            seen_keys.add(key)
+            chosen.append((candidate, fit))
+            total += candidate.track.duration_sec or 0.0
 
     return chosen
+
+
+def _reached(request: PlaylistRequest, percent: int, total_sec: float, count: int) -> bool:
+    """選んだ曲が、目標の再生時間か曲数の割合（%）に達したかどうか。"""
+    if request.duration_min is not None:
+        return total_sec >= request.duration_min * 60.0 * percent / 100
+
+    return request.track_count is not None and count >= share_count(request.track_count, percent)
 
 
 def arrange(
@@ -640,6 +752,11 @@ def _suggestions(request: PlaylistRequest, excluded: Counter[str], unit: str) ->
 
     if excluded[REASON_ALBUM_LIMIT]:
         suggestions.append("詳細設定で、同じアルバムの曲数の上限を上げるか、制限をやめる")
+
+    if excluded[REASON_ERA] or excluded[REASON_NO_YEAR]:
+        suggestions.append(
+            "年代を追加するか年の範囲を広げる。または年代を「多めにする」にする（指定外の年代の曲も選びます）"
+        )
 
     if excluded[REASON_UNSUITABLE] and not request.relaxed:
         suggestions.append("条件を緩和して再生成する（雰囲気への適合度の基準を下げる）")
