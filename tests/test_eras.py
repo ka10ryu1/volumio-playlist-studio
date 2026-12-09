@@ -39,9 +39,8 @@ from volumio_playlist_studio.playlist import (
     GenreMode,
     PlaylistRequest,
     SelectedTrack,
-    eligible_candidates,
-    generate_playlist,
 )
+from volumio_playlist_studio.playlist_selection import eligible_candidates, generate_playlist
 
 DEFAULTS = PlaylistDefaults()
 NINETIES = EraCondition(EraMode.PREFER, decades=(1990,))

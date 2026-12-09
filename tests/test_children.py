@@ -27,14 +27,8 @@ from volumio_playlist_studio.config import JEV_ALBUM_QUESTION_VERSION, JevSettin
 from volumio_playlist_studio.jobs import JobControl
 from volumio_playlist_studio.models import ClassificationSource, Mood, TitleSource, Track, TrackMetadata
 from volumio_playlist_studio.mood_map import MOOD_POSITIONS, CircleRequest, select_circle_tracks
-from volumio_playlist_studio.playlist import (
-    REASON_CHILDREN,
-    Candidate,
-    ChildrenMode,
-    PlaylistRequest,
-    children_allowed,
-    generate_playlist,
-)
+from volumio_playlist_studio.playlist import REASON_CHILDREN, Candidate, ChildrenMode, PlaylistRequest
+from volumio_playlist_studio.playlist_selection import children_allowed, generate_playlist
 from volumio_playlist_studio.storage import settings_store
 from volumio_playlist_studio.storage.album_judgments import (
     AlbumJudgmentRecord,

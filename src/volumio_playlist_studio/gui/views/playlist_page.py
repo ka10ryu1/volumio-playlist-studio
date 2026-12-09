@@ -33,7 +33,8 @@ from volumio_playlist_studio.gui.views.playlist_tracks import close_player
 from volumio_playlist_studio.gui.widgets import genre_label, page_title, set_notice, show_notice
 from volumio_playlist_studio.models import ClassificationSource, Genre
 from volumio_playlist_studio.mood_map import CircleRequest, generate_circle_playlist
-from volumio_playlist_studio.playlist import Candidate, PlaylistRequest, generate_playlist
+from volumio_playlist_studio.playlist import Candidate, PlaylistRequest
+from volumio_playlist_studio.playlist_selection import generate_playlist
 from volumio_playlist_studio.storage.custom_moods import list_custom_moods
 
 _OPEN_EDIT_KEY = "pl_open_edit"

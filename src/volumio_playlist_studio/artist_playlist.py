@@ -1,6 +1,6 @@
 """アーティストを指定してプレイリストを編成する。
 
-指定したアーティストの曲だけを候補にし、選曲・曲順は「雰囲気と長さで選ぶ」（`playlist.generate_playlist`）と
+指定したアーティストの曲だけを候補にし、選曲・曲順は「雰囲気と長さで選ぶ」（`playlist_selection.generate_playlist`）と
 同じ方法で決める。雰囲気は任意で、「おまかせ」なら雰囲気で絞り込まないため、未解析・未分類の曲も選べる。
 
 アーティスト名はタグの値で比べ、前後の空白と大文字・小文字の違いだけを同一視する。
@@ -26,9 +26,8 @@ from volumio_playlist_studio.playlist import (
     GenerationResult,
     PlaylistRequest,
     Shortfall,
-    eligible_candidates,
-    generate_playlist,
 )
+from volumio_playlist_studio.playlist_selection import eligible_candidates, generate_playlist
 
 
 @dataclass(frozen=True)
@@ -140,7 +139,7 @@ def generate_artist_playlist(
 def eligible_artist_candidates(
     candidates: list[Candidate], request: ArtistRequest, defaults: PlaylistDefaults
 ) -> list[Candidate]:
-    """指定したアーティストの曲のうち、年代の条件を除いた条件に合う候補を返す（`playlist.eligible_candidates`）。
+    """指定したアーティストの曲のうち、年代の条件を除いた条件に合う候補を返す（`playlist_selection.eligible_candidates`）。
 
     Raises:
         ValueError: 条件が不正な場合。

@@ -27,8 +27,13 @@ from volumio_playlist_studio.playlist import (
     GenerationResult,
     GenreMode,
     SelectedTrack,
+    validate_album_limit,
+    validate_era,
+    validate_min_track_sec,
+)
+from volumio_playlist_studio.playlist_arrange import arrange
+from volumio_playlist_studio.playlist_selection import (
     album_quota,
-    arrange,
     children_allowed,
     duplicate_key,
     duration_exclusion,
@@ -36,9 +41,6 @@ from volumio_playlist_studio.playlist import (
     era_phases,
     preference_bonus,
     ranked_order,
-    validate_album_limit,
-    validate_era,
-    validate_min_track_sec,
 )
 
 X_ATTRIBUTE = Attribute.BRIGHTNESS
@@ -421,7 +423,7 @@ def _select_within_cap(
 ) -> tuple[list[tuple[Candidate, float]], list[float]]:
     """上限と同じアルバムの曲数の上限を守って選び、（選んだ曲, アルバムの上限で選ばなかった曲の再生時間）を返す。
 
-    年代を「多めにする」場合は、`playlist.era_phases` の段階ごとに、上限のうちその段階の割合まで選ぶ。
+    年代を「多めにする」場合は、`playlist_selection.era_phases` の段階ごとに、上限のうちその段階の割合まで選ぶ。
     """
     cap_sec = None if request.duration_min is None else request.duration_min * 60.0
     chosen: list[tuple[Candidate, float]] = []

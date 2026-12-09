@@ -33,13 +33,12 @@ from volumio_playlist_studio.playlist import (
     PlaylistRequest,
     SelectedTrack,
     add_item,
-    duplicate_key,
-    generate_playlist,
     move_item,
     remove_item,
     suitability,
     total_duration,
 )
+from volumio_playlist_studio.playlist_selection import duplicate_key, generate_playlist
 
 DEFAULTS = PlaylistDefaults()
 
