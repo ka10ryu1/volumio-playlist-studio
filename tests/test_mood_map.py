@@ -272,6 +272,8 @@ def ids_in_order(candidates: list[Candidate]) -> list[int]:
         (CircleRequest(Mood.RELAX, radius=0.25, novelty=1.5), "novelty"),
         (CircleRequest(Mood.RELAX, radius=0.25, min_track_sec=-1), "min_track_sec"),
         (CircleRequest(Mood.RELAX, radius=0.25, min_track_sec=DEFAULTS.max_min_track_sec + 1), "min_track_sec"),
+        (CircleRequest(Mood.RELAX, radius=0.25, album_limit=0), "album_limit"),
+        (CircleRequest(Mood.RELAX, radius=0.25, album_limit=DEFAULTS.max_album_limit + 1), "album_limit"),
     ],
 )
 def test_invalid_circle_request_is_rejected(request_: CircleRequest, message: str) -> None:
@@ -292,6 +294,8 @@ def test_circle_request_records_method_center_and_radius() -> None:
     assert data["duration_min"] is None
     assert data["genre_mode"] == "mix"
     assert data["genres"] == ["jazz"]
+    assert data["album_limit"] is None
+    assert replace(request, album_limit=2).to_dict()["album_limit"] == 2
 
 
 def test_custom_mood_circle_records_name_description_and_center_without_attributes() -> None:
@@ -402,4 +406,114 @@ def test_circle_playlist_invariants(candidates: list[Candidate], circle: CircleR
 
     assert generate_circle_playlist(candidates, circle, DEFAULTS).tracks == result.tracks
     # プレビュー用の選曲（曲順を決めない）も、選ばれる曲は同じ
-    assert sorted(t.track.id for t in select_circle_tracks(candidates, circle, DEFAULTS)) == sorted(chosen)
+    assert sorted(t.track.id for t in select_circle_tracks(candidates, circle, DEFAULTS).tracks) == sorted(chosen)
+
+
+def _album_in_circle(place: Placer, folder: str, album: str | None, count: int, start: float = 0.0) -> list[Candidate]:
+    """同じアルバムの曲を、中心から少しずつ離れた位置に置く（先の曲ほど中心に近い）。"""
+    return [place(start + i * 0.01, 0.0, rel_path=f"{folder}/{i:02d}-{start}.flac", album=album) for i in range(count)]
+
+
+def test_uncapped_circle_prefers_album_limit_and_keeps_tracks_nearest_to_center(place: Placer) -> None:
+    single = _album_in_circle(place, "A/Single", "Single", 5)
+    double = [
+        *_album_in_circle(place, "A/Double/CD1", "Double", 3, start=0.05),
+        *_album_in_circle(place, "A/Double/CD2", "Double", 3, start=0.1),
+    ]
+    request = CircleRequest(Mood.RELAX, radius=0.25, album_limit=3)
+
+    result = generate_circle_playlist([*single, *double], request, DEFAULTS)
+
+    # 上限なしでも、1 枚は 3 曲・2 枚組は 4 曲まで。中心に近い曲から選ぶ
+    assert {t.track.id for t in result.tracks} == ids([*single[:3], *double[:4]])
+    assert result.warnings[0] == (
+        "同じアルバムの曲数の上限により、円の中の 4 曲を選びませんでした（詳細設定で変更できます）。"
+    )
+
+
+def test_circle_without_album_limit_selects_every_track_in_circle(place: Placer) -> None:
+    tracks = _album_in_circle(place, "A/Single", "Single", 5)
+
+    result = generate_circle_playlist(tracks, CircleRequest(Mood.RELAX, radius=0.25), DEFAULTS)
+
+    assert {t.track.id for t in result.tracks} == ids(tracks)
+    assert not any("アルバム" in w for w in result.warnings)
+
+
+def test_circle_album_limit_ignores_tracks_without_album(place: Placer) -> None:
+    loose = [place(i * 0.01, 0.0, rel_path=f"Loose/{i:02d}.flac", album=None) for i in range(4)]
+
+    selection = select_circle_tracks(loose, CircleRequest(Mood.RELAX, radius=0.25, album_limit=1), DEFAULTS)
+
+    assert {t.track.id for t in selection.tracks} == ids(loose)
+    assert selection.album_limited == 0
+
+
+def test_capped_circle_reports_album_limit_only_when_cap_is_not_reached(place: Placer) -> None:
+    first = _album_in_circle(place, "A/First", "First", 4)
+    second = _album_in_circle(place, "A/Second", "Second", 4, start=0.1)
+    candidates = [*first, *second]
+
+    # 曲数の上限まで選べた場合は、上限を超える曲をほかのアルバムの曲で埋めたため、選ばなかった曲数を示さない
+    filled = select_circle_tracks(
+        candidates, CircleRequest(Mood.RELAX, radius=0.25, track_count=4, randomness=0.0, album_limit=2), DEFAULTS
+    )
+    assert {t.track.id for t in filled.tracks} == ids([*first[:2], *second[:2]])
+    assert filled.album_limited == 0
+
+    short = generate_circle_playlist(
+        candidates, CircleRequest(Mood.RELAX, radius=0.25, track_count=6, randomness=0.0, album_limit=2), DEFAULTS
+    )
+    assert len(short.tracks) == 4
+    assert "円の中の 4 曲を選びませんでした" in short.warnings[0]
+
+
+def test_circle_duration_cap_filled_does_not_report_album_limit(place: Placer) -> None:
+    # 5 分の曲 10 曲ずつのアルバムが 8 枚。1 アルバム 2 曲までで 60 分（12 曲）ちょうどまで選べる
+    candidates = [
+        place(a * 0.02 + i * 0.001, 0.0, rel_path=f"A/Album {a}/{i:02d}.flac", album=f"Album {a}", duration_sec=300.0)
+        for a in range(8)
+        for i in range(10)
+    ]
+    request = CircleRequest(Mood.RELAX, radius=0.25, duration_min=60, randomness=0.0, album_limit=2)
+
+    result = generate_circle_playlist(candidates, request, DEFAULTS)
+
+    assert len(result.tracks) == 12
+    assert result.total_duration_sec == 3600.0
+    # 上限まで選べたため、アルバムの上限を緩めても曲は増えない。選ばなかった曲数は示さない
+    assert select_circle_tracks(candidates, request, DEFAULTS).album_limited == 0
+    assert not any("アルバム" in w for w in result.warnings)
+
+
+def test_circle_album_limit_counts_only_tracks_fitting_remaining_duration(place: Placer) -> None:
+    # 中心に近い順に、同じアルバムの 1 分・15 分・9 分の曲、続いて別々のアルバムの 10 分の曲が 5 曲
+    album = [
+        place(0.0, 0.0, rel_path="A/Album/01.flac", album="Album", duration_sec=60.0),
+        place(0.001, 0.0, rel_path="A/Album/02.flac", album="Album", duration_sec=900.0),
+        place(0.002, 0.0, rel_path="A/Album/03.flac", album="Album", duration_sec=540.0),
+    ]
+    others = [
+        place(0.01 + i * 0.001, 0.0, rel_path=f"A/Long {i}/01.flac", album=f"Long {i}", duration_sec=600.0)
+        for i in range(5)
+    ]
+    request = CircleRequest(Mood.RELAX, radius=0.25, duration_min=60, randomness=0.0, album_limit=1)
+
+    selection = select_circle_tracks([*album, *others], request, DEFAULTS)
+
+    # 1 分 + 50 分を選び、残りは 9 分。アルバムの上限で飛ばした 2 曲のうち、残りにちょうど収まる 9 分の曲だけを数える
+    assert {t.track.id for t in selection.tracks} == ids([album[0], *others])
+    assert selection.album_limited == 1
+
+
+def test_circle_album_limit_with_duration_cap(place: Placer) -> None:
+    tracks = [
+        place(i * 0.01, 0.0, rel_path=f"A/Album/{i:02d}.flac", album="Album", duration_sec=300.0) for i in range(6)
+    ]
+    request = CircleRequest(Mood.RELAX, radius=0.25, duration_min=60, randomness=0.0, album_limit=2)
+
+    selection = select_circle_tracks(tracks, request, DEFAULTS)
+
+    # 再生時間の上限には余裕があっても、アルバムの上限は破らない
+    assert {t.track.id for t in selection.tracks} == ids(tracks[:2])
+    assert selection.album_limited == 4

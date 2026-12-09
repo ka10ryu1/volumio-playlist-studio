@@ -44,6 +44,7 @@ def test_same_conditions_are_applied() -> None:
         (lambda r: replace(r, genre_mode=GenreMode.ONLY, genres=(Genre.ROCK,)), ["ジャンル"]),
         (lambda r: replace(r, children_mode=ChildrenMode.INCLUDE), ["子供向けの曲"]),
         (lambda r: replace(r, min_track_sec=30), ["短い曲を除外"]),
+        (lambda r: replace(r, album_limit=2), ["同じアルバムの曲数の上限"]),
         (lambda r: replace(r, novelty=0.8), ["選曲の意外性"]),
         (lambda r: replace(r, randomness=0.9), ["ランダム性"]),
         (lambda r: replace(r, avoid_same_artist=False), ["同じアーティストの連続を避ける"]),
@@ -190,6 +191,7 @@ def test_condition_items_describe_generation() -> None:
         "ジャンル": "指定ジャンルのみ（ロック、ジャズ）",
         "子供向けの曲": "除外する",
         "短い曲を除外": "30 秒未満",
+        "同じアルバムの曲数の上限": "制限しない",
         "選曲の意外性": "0.3",
         "ランダム性": "0.3",
         "同じアーティストの連続を避ける": "する",
@@ -202,3 +204,33 @@ def test_condition_items_describe_generation() -> None:
         condition_summary(request)
         == "アーティストで選ぶ・Alpha・Beta ほか 1 組（集中・作業）・12 曲・指定ジャンルのみ（ロック、ジャズ）"
     )
+
+
+@pytest.mark.parametrize(
+    ("album_limit", "expected"),
+    [
+        (3, "CD 1 枚 3 曲（2 枚組 4 曲・3 枚組 5 曲）"),
+        (1, "CD 1 枚 1 曲（2 枚組 1 曲・3 枚組 1 曲）"),
+        (4, "CD 1 枚 4 曲（2 枚組 6 曲・3 枚組 8 曲）"),
+    ],
+)
+def test_album_limit_is_described_with_multi_disc_totals(album_limit: int, expected: str) -> None:
+    request = CircleRequest(Mood.RELAX, radius=0.25, album_limit=album_limit)
+
+    assert dict(condition_items(request, None))["同じアルバムの曲数の上限"] == expected
+    assert condition_summary(request) == (
+        "マップの円で選ぶ・リラックス周辺・半径 2.5・上限 なし・全ジャンル・"
+        f"同じアルバムは CD 1 枚 {album_limit} 曲まで"
+    )
+
+
+def test_album_limit_change_is_reported_for_each_method() -> None:
+    requests: list[Request] = [
+        PlaylistRequest(Mood.RELAX, duration_min=60, album_limit=2),
+        CircleRequest(Mood.RELAX, radius=0.25, album_limit=2),
+        ArtistRequest(artists=("Alpha",), duration_min=60, album_limit=2),
+    ]
+    for generated in requests:
+        assert changes(generated, replace(generated)) is None
+        assert changes(generated, replace(generated, album_limit=3)) == ["同じアルバムの曲数の上限"]
+        assert changes(generated, replace(generated, album_limit=None)) == ["同じアルバムの曲数の上限"]

@@ -3,14 +3,17 @@
 プレイリストの生成では外部 API を呼ばず、保存済みの分類結果だけを使う。
 同じ候補・条件・seed からは常に同じプレイリストを生成する。
 条件に合う曲が足りない場合は自動で条件を緩めず、不足の内訳と緩和案を返して利用者に判断を委ねる。
+同じアルバムの曲数の上限（issue #66）を指定した場合は、曲数・再生時間とは別の条件として、候補が足りなくても破らない。
 """
 
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 
 import numpy as np
 
+from volumio_playlist_studio.albums import AlbumQuota, album_work_disc_counts
 from volumio_playlist_studio.config import PlaylistDefaults
 from volumio_playlist_studio.models import Attribute, ClassificationResult, Genre, Mood, Track
 
@@ -97,6 +100,7 @@ REASON_CHILDREN = "子供向けの条件に合わない"
 REASON_NO_DURATION = "再生時間が不明"
 REASON_TOO_SHORT = "再生時間が短い"
 REASON_DUPLICATE = "重複"
+REASON_ALBUM_LIMIT = "同じアルバムの曲数の上限"
 
 
 @dataclass(frozen=True)
@@ -111,6 +115,8 @@ class PlaylistRequest:
         relaxed: 利用者が条件の緩和を選んだ場合 True。適合度の基準を下げる。
         children_mode: 子供向けのアルバムの曲の扱い。
         min_track_sec: この秒数より短い曲を除外する。0 なら除外しない。
+        album_limit: 同じアルバムから選ぶ曲数の、CD 1 枚の場合の上限（N）。複数枚組の上限は
+            `albums.album_track_limit` で求める。制限しない場合は None。
     """
 
     mood: Mood
@@ -127,6 +133,7 @@ class PlaylistRequest:
     relaxed: bool = False
     children_mode: ChildrenMode = ChildrenMode.EXCLUDE
     min_track_sec: int = 0
+    album_limit: int | None = None
 
     def validate(self, defaults: PlaylistDefaults) -> None:
         """条件を検証する。
@@ -155,6 +162,7 @@ class PlaylistRequest:
             raise ValueError("novelty and randomness must be between 0 and 1")
 
         validate_min_track_sec(self.min_track_sec, defaults)
+        validate_album_limit(self.album_limit, defaults)
 
     def to_dict(self) -> dict[str, object]:
         """保存用の辞書に変換する。"""
@@ -260,6 +268,36 @@ def validate_min_track_sec(min_track_sec: int, defaults: PlaylistDefaults) -> No
         raise ValueError("min_track_sec is out of range")
 
 
+def validate_album_limit(album_limit: int | None, defaults: PlaylistDefaults) -> None:
+    """同じアルバムの曲数の、CD 1 枚の場合の上限を検証する。None（制限しない）は常に正しい。
+
+    Raises:
+        ValueError: 範囲外の場合。
+    """
+    if album_limit is not None and not defaults.min_album_limit <= album_limit <= defaults.max_album_limit:
+        raise ValueError("album_limit is out of range")
+
+
+def album_quota(
+    album_limit: int | None, library: list[Candidate], disc_counts: Mapping[str, int] | None = None
+) -> AlbumQuota | None:
+    """同じアルバムの曲数の上限を守るための数え役を作る。制限しない場合は None。
+
+    Args:
+        album_limit: CD 1 枚の場合の上限（N）。制限しない場合は None。
+        library: 作品の枚数を求める曲。`disc_counts` を渡す場合は使わない。
+        disc_counts: 求め済みの作品ごとの枚数。候補を絞り込んだ後に呼ぶ場合は、絞り込む前のライブラリ全体から
+            求めた枚数を渡す（枚数はライブラリにあるディスクで数えるため）。
+    """
+    if album_limit is None:
+        return None
+
+    if disc_counts is None:
+        disc_counts = album_work_disc_counts(c.track for c in library)
+
+    return AlbumQuota(album_limit, disc_counts)
+
+
 def duration_exclusion(track: Track, *, min_track_sec: int, needs_duration: bool) -> str | None:
     """再生時間の条件で曲を除外する理由を返す。除外しない場合は None。
 
@@ -317,7 +355,11 @@ def duplicate_key(track: Track) -> str:
 
 
 def generate_playlist(
-    candidates: list[Candidate], request: PlaylistRequest, defaults: PlaylistDefaults
+    candidates: list[Candidate],
+    request: PlaylistRequest,
+    defaults: PlaylistDefaults,
+    *,
+    disc_counts: Mapping[str, int] | None = None,
 ) -> GenerationResult[PlaylistRequest]:
     """条件に合う曲を選び、曲順を決める。
 
@@ -325,6 +367,8 @@ def generate_playlist(
         candidates: 選曲の候補。
         request: 生成条件。
         defaults: 生成の既定値と制約。
+        disc_counts: 同じアルバムの曲数の上限に使う、作品ごとの枚数。None なら `candidates` から求める。
+            候補をライブラリの一部に絞り込んで渡す場合は、ライブラリ全体から求めた枚数を渡す。
 
     Returns:
         生成結果。曲が足りない場合も、集まった曲と不足の説明を返す。
@@ -338,7 +382,8 @@ def generate_playlist(
     threshold = defaults.relaxed_suitability_threshold if request.relaxed else defaults.suitability_threshold
 
     scored = _score_candidates(candidates, request, threshold, rng, excluded)
-    chosen = _select(scored, request, defaults, excluded)
+    quota = album_quota(request.album_limit, candidates, disc_counts)
+    chosen = _select(scored, request, defaults, excluded, quota)
     selected, warnings = arrange(
         [SelectedTrack(candidate=c, score=round(s, 4)) for c, s in chosen],
         request.mood,
@@ -440,6 +485,7 @@ def _select(
     request: PlaylistRequest,
     defaults: PlaylistDefaults,
     excluded: Counter[str],
+    quota: AlbumQuota | None,
 ) -> list[tuple[Candidate, float]]:
     target_sec = None if request.duration_min is None else request.duration_min * 60.0
     upper_sec = None if target_sec is None else target_sec + defaults.duration_tolerance_min * 60.0
@@ -461,6 +507,10 @@ def _select(
         key = duplicate_key(candidate.track)
         if request.avoid_duplicates and key in seen_keys:
             excluded[REASON_DUPLICATE] += 1
+            continue
+
+        if quota is not None and not quota.try_add(candidate.track):
+            excluded[REASON_ALBUM_LIMIT] += 1
             continue
 
         seen_keys.add(key)
@@ -587,6 +637,9 @@ def _suggestions(request: PlaylistRequest, excluded: Counter[str], unit: str) ->
 
     if excluded[REASON_TOO_SHORT]:
         suggestions.append("除外する短い曲の秒数を下げる")
+
+    if excluded[REASON_ALBUM_LIMIT]:
+        suggestions.append("詳細設定で、同じアルバムの曲数の上限を上げるか、制限をやめる")
 
     if excluded[REASON_UNSUITABLE] and not request.relaxed:
         suggestions.append("条件を緩和して再生成する（雰囲気への適合度の基準を下げる）")

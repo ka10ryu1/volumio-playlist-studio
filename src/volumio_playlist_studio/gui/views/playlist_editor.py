@@ -2,11 +2,14 @@
 
 生成した曲の並び替え・追加・除外と、今の曲一覧を生成した条件の表示を行う。曲ごとの再生・除外の一覧
 （除外の理由は評価データとして DB に記録する）と、直前の除外の取り消しは `playlist_tracks.py` に置く。
+曲数・アルバム数と、同じアルバムの曲数の上限を超えたアルバムの案内は、編集後の曲の並びから毎回求める
+（手動で追加する曲は上限に関係なく追加できるため）。
 編集中の曲の並びはセッション状態（`playlist_state.py`）にだけ持ち、プレイリストとしての保存は「3. 保存」タブで行う。
 """
 
 import streamlit as st
 
+from volumio_playlist_studio.albums import album_overruns, album_work_disc_counts, count_albums
 from volumio_playlist_studio.catalog import load_candidates
 from volumio_playlist_studio.gui.context import PageContext
 from volumio_playlist_studio.gui.views.playlist_conditions import (
@@ -58,8 +61,12 @@ def draft_editor(ctx: PageContext, candidates: list[Candidate], result: Result, 
 
     source = generation_source(ctx)
     st.subheader(f"{playlist_title(request)}のプレイリスト")
-    st.write(f"{len(draft)} 曲・合計 {format_duration(total_duration(draft))}{note}")
+    st.write(
+        f"{len(draft)} 曲・合計 {format_duration(total_duration(draft))}・"
+        f"{count_albums(t.track for t in draft)} アルバム{note}"
+    )
     _generation_conditions(request, source, changes)
+    _album_limit_notice(draft, candidates, request.album_limit)
     # 最後の 1 曲を除外して曲がなくなった場合も取り消せるよう、曲一覧の有無によらず表示する
     if undo_notice(ctx):
         st.rerun()
@@ -80,6 +87,9 @@ def draft_editor(ctx: PageContext, candidates: list[Candidate], result: Result, 
     in_draft = {t.track.id for t in draft}
     addable = [c for c in candidates if c.track.id not in in_draft]
     with st.expander("曲を追加する"):
+        if request.album_limit is not None:
+            st.caption("手動で追加する曲は、同じアルバムの曲数の上限に関係なく追加できます。")
+
         choice = st.selectbox(
             "追加する曲",
             addable,
@@ -132,6 +142,31 @@ def _generation_conditions(request: Request, source: ClassificationSource, chang
         # アーティスト名などタグ由来の文字列を含むため、Markdown として解釈させない
         st.text("\n".join(lines))
         st.caption("保存すると、条件の欄の入力ではなく、この条件と分類結果の種類を記録します。")
+
+
+def _album_limit_notice(draft: list[SelectedTrack], library: list[Candidate], album_limit: int | None) -> None:
+    """同じアルバムの曲数を制限して生成した場合に、編集後の曲の並びで上限を超えているアルバムを示す。
+
+    Args:
+        draft: 編集中の曲の並び。
+        library: 作品の枚数を求める、ライブラリ全体の選曲の候補。
+        album_limit: 生成時の CD 1 枚の場合の上限。制限せずに生成した場合は None（何も表示しない）。
+    """
+    if album_limit is None or not draft:
+        return
+
+    tracks = [t.track for t in draft]
+    overruns = album_overruns(tracks, album_limit, album_work_disc_counts(c.track for c in library))
+    if not overruns:
+        return
+
+    st.warning(
+        "同じアルバムの曲数の上限（生成時の条件）を超えているアルバムがあります。"
+        "自動選曲では上限を守りますが、手動で追加した曲は制限しません。",
+        icon=":material/album:",
+    )
+    # アルバム名はタグ由来のため、Markdown として解釈させない
+    st.text("\n".join(f"{o.album}: {o.tracks} 曲（上限 {o.limit} 曲）" for o in overruns))
 
 
 def _open_save_tab() -> None:

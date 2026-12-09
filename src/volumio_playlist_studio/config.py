@@ -191,6 +191,10 @@ class PlaylistDefaults:
     min_circle_radius: float = 0.05
     max_circle_radius: float = 0.75
     default_circle_radius: float = 0.25
+    # 同じアルバムから自動で選ぶ曲数の、CD 1 枚の場合の上限（issue #66）。制限するかどうかは利用者が選ぶ
+    min_album_limit: int = 1
+    max_album_limit: int = 10
+    default_album_limit: int = 2
 
 
 @dataclass(frozen=True)
