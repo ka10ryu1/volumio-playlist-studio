@@ -5,11 +5,15 @@
 
 アーティスト名はタグの値で比べ、前後の空白と大文字・小文字の違いだけを同一視する。
 「A feat. B」のような表記は A とは別のアーティストとして扱う（意図しない曲が混ざらないようにするため）。
+
+同じアルバムの曲数の上限では、複数枚組の枚数をライブラリ全体から数える。指定外のアーティストの曲だけのディスク
+（コンピレーションの別のディスクなど）も、ライブラリにあるディスクとして数えるため。
 """
 
 from collections import Counter
 from dataclasses import dataclass, replace
 
+from volumio_playlist_studio.albums import album_work_disc_counts
 from volumio_playlist_studio.config import PlaylistDefaults
 from volumio_playlist_studio.models import Mood, Track
 from volumio_playlist_studio.playlist import (
@@ -123,7 +127,8 @@ def generate_artist_playlist(
     matched = [c for c in candidates if _track_artist_key(c.track) in keys]
     # アーティストが 1 組だけなら連続は避けようがないため、連続を避けられない旨の警告を出さない
     base_request = request if len(keys) > 1 else replace(request, avoid_same_artist=False)
-    base = generate_playlist(matched, base_request, defaults)
+    disc_counts = None if request.album_limit is None else album_work_disc_counts(c.track for c in candidates)
+    base = generate_playlist(matched, base_request, defaults, disc_counts=disc_counts)
     shortfall = base.shortfall
     if shortfall is not None:
         shortfall = replace(shortfall, suggestions=[*_suggestions(request, shortfall), *shortfall.suggestions])

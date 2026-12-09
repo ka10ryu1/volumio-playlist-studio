@@ -321,3 +321,22 @@ def test_browser_env_keeps_fonts_on_other_platforms(monkeypatch: pytest.MonkeyPa
 
     assert "FONTCONFIG_FILE" not in env
     assert list(tmp_path.iterdir()) == []
+
+
+def test_fullest_album_picks_most_selected_album_in_list_order() -> None:
+    rows = [
+        "1. サンプル曲 2-1 — Demo Quiet Piano（3:00・ニューエイジ）",
+        "2. サンプル曲 10-3 — ジャンル不明の演奏家（4:00・不明）",
+        "曲を除外しました（好みでない）: サンプル曲 1-1 — サンプル弦楽団",
+        "3. サンプル曲 2-4 — Demo Quiet Piano（3:00・ニューエイジ）",
+        "4. サンプル曲 10-5 — ジャンル不明の演奏家（4:00・不明）",
+    ]
+
+    # 同数なら一覧で先に現れるアルバム。曲一覧の行ではない文は数えない
+    assert tool.fullest_album(rows) == "サンプル曲 2-"
+    assert tool.fullest_album(rows[1:]) == "サンプル曲 10-"
+
+
+def test_fullest_album_requires_demo_tracks() -> None:
+    with pytest.raises(RuntimeError, match="no demo tracks"):
+        tool.fullest_album(["曲がありません。"])

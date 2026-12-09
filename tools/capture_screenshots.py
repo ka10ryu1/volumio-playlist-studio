@@ -85,6 +85,11 @@ CUSTOM_MOOD_EXAMPLE = ("海辺の夕暮れ", "夕暮れの海辺を散歩しな�
 CIRCLE_CENTER = "雨の日曜の午後"
 # 「アーティストで選ぶ」で選ぶアーティスト（サンプルデータの架空のアーティスト）
 ARTIST_EXAMPLES = ("Example Jazz Trio", "Fictional Folk Duo")
+# 同じアルバムの曲数の上限（CD 1 枚の場合）。入力欄の初期値と同じ値で、枚数ごとの計算結果も撮る
+ALBUM_LIMIT = 2
+ALBUM_LIMIT_SUMMARY = "1 枚：2 曲／2 枚組：合計 3 曲／3 枚組：合計 4 曲"
+# サンプルデータの曲名（「サンプル曲 <アルバムの番号>-<曲番号>」）から、アルバムの番号までを取り出す
+DEMO_TITLE_ALBUM = re.compile(r"\d+\. (?P<album>サンプル曲 \d+-)\d+ — ")
 # Jev を使う入力欄を表示するためだけの架空の API キー。実在のキーではなく、Jev には送らない
 PLACEHOLDER_API_KEY = "placeholder-for-screenshots"
 # 欧文は Noto Sans のまま、欧文フォントにない文字は日本語のフォントで描画させる。
@@ -726,6 +731,61 @@ def capture_artist_playlist(page: Page, base_url: str, output_dir: Path) -> None
     expect(page.get_by_role("heading", name=f"{'・'.join(ARTIST_EXAMPLES)}のプレイリスト")).to_be_visible()
 
 
+def fullest_album(rows: Iterable[str]) -> str:
+    """曲一覧の行のうち、最も多く選ばれたアルバムの曲名の接頭辞（「サンプル曲 3-」など）を返す。
+
+    同数なら一覧で先に現れるアルバムを選ぶ。
+
+    Raises:
+        RuntimeError: サンプルデータの曲名の行がない場合。
+    """
+    albums = [match["album"] for row in rows if (match := DEMO_TITLE_ALBUM.match(row))]
+    if not albums:
+        raise RuntimeError("no demo tracks in the playlist")
+
+    return max(dict.fromkeys(albums), key=albums.count)
+
+
+def capture_album_limit(page: Page, base_url: str, output_dir: Path) -> None:
+    """同じアルバムの曲数を制限した条件の欄と、手動で追加して上限を超えたアルバムの案内を撮る。
+
+    制限すると「雰囲気と長さで選ぶ」の既定の条件でも複数のアルバムから選ばれ、曲数の横にアルバム数が出る。
+    最も多く選ばれたアルバム（上限まで選ばれている）の曲を 1 曲追加し、手動の追加は妨げずに案内することを示す。
+    """
+    open_page(page, base_url, "playlist")
+    fill_seed(page)
+    page.get_by_text("詳細設定", exact=True).click()
+    page.get_by_text("自動選曲で、同じアルバムの曲数を制限する", exact=True).click()
+    wait_for_app(page)
+    expect(page.get_by_label("CD 1 枚の場合の上限（曲）", exact=True)).to_have_value(str(ALBUM_LIMIT))
+    expect(page.get_by_text(ALBUM_LIMIT_SUMMARY, exact=False)).to_be_visible()
+    save_full_page(page, output_dir / "playlist-album-limit.png")
+
+    page.get_by_role("button", name="プレイリストを生成").click()
+    wait_for_app(page)
+    rows = page.locator(".st-key-pl-track-list [data-testid='stText']").all_inner_texts()
+    album = fullest_album(rows)
+    page.get_by_text("曲を追加する", exact=True).click()
+    # 折りたたみを開いた後の描き直しで入力中の文字が消えないよう、落ち着いてから入力する
+    wait_for_app(page)
+    choice = page.get_by_label("追加する曲", exact=True)
+    choice.click()
+    # 一覧の絞り込みはキー入力で働くため、まとめて値を入れる fill ではなく 1 文字ずつ入力する
+    choice.press_sequentially(album)
+    # 候補の一覧は入力のたびに描き直されるため、表示が落ち着いてから選ぶ
+    option = page.get_by_role("option", name=album, exact=False).first
+    expect(option).to_be_visible()
+    page.wait_for_timeout(SETTLE_MS)
+    option.click()
+    wait_for_app(page)
+    page.get_by_role("button", name="追加", exact=True).click()
+    wait_for_app(page)
+    expect(
+        page.get_by_text("同じアルバムの曲数の上限（生成時の条件）を超えているアルバムがあります", exact=False)
+    ).to_be_visible()
+    save_full_page(page, output_dir / "playlist-album-limit-edit.png")
+
+
 def select_first_row(page: Page, table: Locator, row_count: int) -> None:
     """表の 1 行目を左端のチェックボックスで選ぶ。
 
@@ -749,6 +809,7 @@ def capture_desktop(browser: Browser, base_url: str, output_dir: Path) -> None:
     try:
         capture_pages(context.new_page(), base_url, output_dir, "")
         capture_artist_playlist(context.new_page(), base_url, output_dir)
+        capture_album_limit(context.new_page(), base_url, output_dir)
     finally:
         context.close()
 

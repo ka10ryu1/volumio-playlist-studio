@@ -14,6 +14,7 @@ from datetime import datetime
 
 import streamlit as st
 
+from volumio_playlist_studio.albums import album_track_limit
 from volumio_playlist_studio.artist_playlist import ArtistRequest, list_artists
 from volumio_playlist_studio.config import PlaylistDefaults
 from volumio_playlist_studio.gui.context import PageContext
@@ -38,6 +39,7 @@ from volumio_playlist_studio.mood_map import (
     DISPLAY_SCALE,
     MOOD_POSITIONS,
     CircleRequest,
+    album_limited_message,
     select_circle_tracks,
 )
 from volumio_playlist_studio.playlist import (
@@ -61,6 +63,8 @@ _ARTIST_MOOD_KEY = "pl_artist_mood"
 _GENRE_MODE_KEY = "pl_genre_mode"
 _GENRES_KEY = "pl_genres"
 _SEED_KEY = "pl_seed"
+_ALBUM_LIMIT_ON_KEY = "pl_album_limit_on"
+_ALBUM_LIMIT_KEY = "pl_album_limit"
 # 円の中心の選択肢のうち、自由記述の雰囲気を表す値の接頭辞（既存の雰囲気は Mood の値そのもの）
 _CUSTOM_CENTER_PREFIX = "custom:"
 _MAX_SEED = 1_000_000
@@ -77,6 +81,7 @@ class _Options:
     genres: tuple[Genre, ...]
     children_mode: ChildrenMode
     min_track_sec: int
+    album_limit: int | None
     novelty: float
     randomness: float
     avoid_same_artist: bool
@@ -127,6 +132,8 @@ def conditions_panel(
         "pl_radius": defaults.default_circle_radius * DISPLAY_SCALE,
         "pl_children": ChildrenMode.EXCLUDE,
         "pl_min_track_sec": 0,
+        _ALBUM_LIMIT_ON_KEY: False,
+        _ALBUM_LIMIT_KEY: defaults.default_album_limit,
         "pl_novelty": 0.3,
         "pl_randomness": 0.3,
         "pl_artist": True,
@@ -199,6 +206,7 @@ def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext) -> Conditions
         genres=options.genres,
         children_mode=options.children_mode,
         min_track_sec=options.min_track_sec,
+        album_limit=options.album_limit,
         novelty=options.novelty,
         randomness=options.randomness,
         avoid_same_artist=options.avoid_same_artist,
@@ -256,12 +264,26 @@ def _circle_conditions(
     )
     duration, count = _length_inputs(defaults, mode=cap)
     st.caption("上限を付けると、円の中の曲から中心に近い順に、上限を超えない範囲で選びます。")
+    # 同じアルバムの曲数の上限は下の詳細設定で入力するため、読んでから上限の欄の近くに説明を出す
+    album_note = st.container()
     options = _detail_options(
         defaults,
         ctx,
         ranking="中心に近い順",
         preference_note=None if cap != _CAP_NONE else "上限を付けたときだけ使います。",
     )
+    if options.album_limit is not None:
+        # どの曲を残すかは選ぶ順による。上限を付けた場合は意外性・ランダム性を、ジャンルを混ぜる場合は
+        # ジャンルの交互の順を加味するため、中心に近い順とは限らない
+        uncapped = cap == _CAP_NONE
+        nearest_first = uncapped and options.genre_mode != GenreMode.MIX
+        album_note.info(
+            "詳細設定で同じアルバムの曲数を制限しているため、"
+            f"{'上限なしでも、' if uncapped else ''}円の中の曲のうち、アルバムごとの上限を超える分は選びません"
+            f"{'（中心に近い曲から選びます）' if nearest_first else ''}。",
+            icon=":material/album:",
+        )
+
     request = None
     if center is not None and _genres_selected(options):
         request = CircleRequest(
@@ -273,6 +295,7 @@ def _circle_conditions(
             genres=options.genres,
             children_mode=options.children_mode,
             min_track_sec=options.min_track_sec,
+            album_limit=options.album_limit,
             novelty=options.novelty,
             randomness=options.randomness,
             avoid_same_artist=options.avoid_same_artist,
@@ -286,8 +309,12 @@ def _circle_conditions(
             mood_map_panel.render(candidates, custom_moods, selected=center)
         else:
             # 入力のたびに再実行されるため、曲順の調整は行わず、選ばれる曲だけを求める
-            chosen = select_circle_tracks(candidates, request, defaults)
+            selection = select_circle_tracks(candidates, request, defaults)
+            chosen = selection.tracks
             st.markdown(f"**選ばれる曲: {len(chosen)} 曲・合計 {format_duration(total_duration(chosen))}**")
+            if selection.album_limited:
+                st.caption(album_limited_message(selection.album_limited))
+
             mood_map_panel.render(candidates, custom_moods, (request, chosen), selected=center)
 
     return _submit(ctx, request, options, missing="円の中心にする雰囲気を選んでください。" if center is None else None)
@@ -340,6 +367,7 @@ def _artist_conditions(defaults: PlaylistDefaults, ctx: PageContext, candidates:
         genres=options.genres,
         children_mode=options.children_mode,
         min_track_sec=options.min_track_sec,
+        album_limit=options.album_limit,
         novelty=options.novelty,
         randomness=options.randomness,
         avoid_same_artist=options.avoid_same_artist,
@@ -452,6 +480,7 @@ def _detail_options(
             persist_state="session",
             help="ジングルや効果音などの短い曲を外すときに使います。再生時間が不明な曲も除外します。",
         )
+        album_limit = _album_limit_input(defaults)
         # 使わない場合も入力欄は隠さずに無効にし、入力済みの値と、それを使わないことが分かるようにする
         disabled = preference_note is not None
         novelty = st.slider(
@@ -491,6 +520,7 @@ def _detail_options(
         genres=tuple(genres),
         children_mode=children_mode or ChildrenMode.EXCLUDE,
         min_track_sec=int(min_track_sec),
+        album_limit=album_limit,
         novelty=novelty,
         randomness=randomness,
         avoid_same_artist=avoid_same_artist,
@@ -498,6 +528,43 @@ def _detail_options(
         smooth_order=smooth_order,
         seed=int(seed),
     )
+
+
+def _album_limit_input(defaults: PlaylistDefaults) -> int | None:
+    """同じアルバムの曲数の上限の入力欄。制限する場合は CD 1 枚の場合の上限を、しない場合は None を返す。
+
+    複数枚組にも 1 枚と同じ上限が使われると誤解しないよう、枚数ごとの上限を併せて表示する。
+    """
+    enabled = st.checkbox(
+        "自動選曲で、同じアルバムの曲数を制限する",
+        key=_ALBUM_LIMIT_ON_KEY,
+        persist_state="session",
+        help=(
+            "いろいろなアルバムから選ぶための設定です。手動で追加する曲と、アルバム名のタグがない曲は制限しません。"
+            "複数枚組（CD1・Disc 2 などのフォルダやディスク番号のタグ）は 1 つのアルバムとして、"
+            "音楽ライブラリにあるディスクの枚数で上限を決めます。"
+        ),
+    )
+    # 制限しない場合も入力欄は隠さずに無効にし、入力済みの値を残す（ほかの詳細設定と同じ扱い）
+    per_disc = st.number_input(
+        "CD 1 枚の場合の上限（曲）",
+        min_value=defaults.min_album_limit,
+        max_value=defaults.max_album_limit,
+        key=_ALBUM_LIMIT_KEY,
+        persist_state="session",
+        width=180,
+        disabled=not enabled,
+    )
+    if not enabled:
+        return None
+
+    limit = int(per_disc)
+    st.caption(
+        f"1 枚：{album_track_limit(limit, 1)} 曲／2 枚組：合計 {album_track_limit(limit, 2)} 曲／"
+        f"3 枚組：合計 {album_track_limit(limit, 3)} 曲"
+        "（2 枚目からは 1 枚につき上限の半分（切り捨て）を加えます）"
+    )
+    return limit
 
 
 def _submit(ctx: PageContext, current: Request | None, options: _Options, *, missing: str | None) -> Conditions:

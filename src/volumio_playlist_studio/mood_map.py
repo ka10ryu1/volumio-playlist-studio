@@ -6,6 +6,7 @@
 
 円で選ぶときは、マップで見たとおりに選ばれることを優先し、円の内外を 2 軸の位置だけで判定する。
 作業BGM適性など他の属性は使わないため、同じ雰囲気でも「雰囲気と長さで選ぶ」とは選ばれる曲が変わる。
+同じアルバムの曲数の上限（issue #66）を指定した場合は、上限を付けない円でも優先し、円の中の曲から上限を超える分を除く。
 """
 
 import math
@@ -13,6 +14,7 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
+from volumio_playlist_studio.albums import AlbumQuota
 from volumio_playlist_studio.config import PlaylistDefaults
 from volumio_playlist_studio.models import Attribute, CustomMood, Genre, Mood
 from volumio_playlist_studio.playlist import (
@@ -22,12 +24,14 @@ from volumio_playlist_studio.playlist import (
     GenerationResult,
     GenreMode,
     SelectedTrack,
+    album_quota,
     arrange,
     children_allowed,
     duplicate_key,
     duration_exclusion,
     preference_bonus,
     ranked_order,
+    validate_album_limit,
     validate_min_track_sec,
 )
 
@@ -73,6 +77,8 @@ class CircleRequest:
     """マップの円で選ぶ作成方法の条件。
 
     円の中の曲をすべて選ぶ。上限（再生時間か曲数）を付けた場合は、中心に近い順に上限まで選ぶ。
+    同じアルバムの曲数の上限を指定した場合は、上限を付けなくても、選ぶ順（中心に近い順。ジャンルを混ぜる場合は
+    ジャンルを交互に取り出す順）に作品の上限まで選ぶ。
 
     Attributes:
         mood: 円の中心にする雰囲気（既存の雰囲気か、自由記述の雰囲気）。中心はこの雰囲気のマップ上の位置。
@@ -83,6 +89,7 @@ class CircleRequest:
         randomness: 上限を付けたときだけ使う。0 で中心に近い順、1 で最もランダム。
         children_mode: 子供向けのアルバムの曲の扱い。
         min_track_sec: この秒数より短い曲を除外する。0 なら除外しない。
+        album_limit: 同じアルバムから選ぶ曲数の、CD 1 枚の場合の上限（N）。制限しない場合は None。
     """
 
     mood: Mood | CustomMood
@@ -99,6 +106,7 @@ class CircleRequest:
     seed: int = 0
     children_mode: ChildrenMode = ChildrenMode.EXCLUDE
     min_track_sec: int = 0
+    album_limit: int | None = None
 
     @property
     def center(self) -> MapPoint:
@@ -147,6 +155,7 @@ class CircleRequest:
             raise ValueError("novelty and randomness must be between 0 and 1")
 
         validate_min_track_sec(self.min_track_sec, defaults)
+        validate_album_limit(self.album_limit, defaults)
 
     def to_dict(self) -> dict[str, object]:
         """保存用の辞書に変換する。
@@ -174,6 +183,21 @@ class CircleRequest:
         data["genres"] = [g.value for g in self.genres]
         data["children_mode"] = self.children_mode.value
         return data
+
+
+@dataclass(frozen=True)
+class CircleSelection:
+    """円の中から選んだ曲。
+
+    Attributes:
+        tracks: 選んだ曲（中心に近い順。曲順は決めていない）。
+        album_limited: 同じアルバムの曲数の上限のために選ばなかった、円の中の曲数。選び終えた時点の上限
+            （曲数の残り・再生時間の残り）に収まる曲だけを数える。曲数の上限まで選べた場合や、再生時間の残りに
+            収まらない曲は、アルバムの上限を緩めても選ばれないため数えない。
+    """
+
+    tracks: list[SelectedTrack]
+    album_limited: int = 0
 
 
 @dataclass(frozen=True)
@@ -244,6 +268,7 @@ def generate_circle_playlist(
     """円の中の曲を選び、曲順を決める。
 
     円の中の曲が少なくても条件は緩めない（円の大きさで利用者が調整する）。上限は超えない。
+    同じアルバムの曲数の上限のために選ばなかった曲があれば（`CircleSelection.album_limited`）、その曲数を警告に含める。
 
     Args:
         candidates: 選曲の候補。
@@ -256,23 +281,37 @@ def generate_circle_playlist(
     Raises:
         ValueError: 条件が不正な場合。
     """
+    selection = select_circle_tracks(candidates, request, defaults)
     selected, warnings = arrange(
-        select_circle_tracks(candidates, request, defaults),
+        selection.tracks,
         # 自由記述の雰囲気では、終盤に向けて落ち着かせるかを決められないため、既存の雰囲気の扱いを使わない
         None if isinstance(request.mood, CustomMood) else request.mood,
         smooth_order=request.smooth_order,
         avoid_same_artist=request.avoid_same_artist,
     )
+    if selection.album_limited:
+        warnings.insert(0, album_limited_message(selection.album_limited))
+
     return GenerationResult(request=request, tracks=selected, shortfall=None, warnings=warnings)
+
+
+def album_limited_message(count: int) -> str:
+    """同じアルバムの曲数の上限のために、円の中の曲を選ばなかったことを伝える文。"""
+    return f"同じアルバムの曲数の上限により、円の中の {count} 曲を選びませんでした（詳細設定で変更できます）。"
 
 
 def select_circle_tracks(
     candidates: list[Candidate], request: CircleRequest, defaults: PlaylistDefaults
-) -> list[SelectedTrack]:
+) -> CircleSelection:
     """円の中から選ぶ曲だけを決める。曲順は決めない（中心に近い順に並ぶ）。
 
     円の大きさを変えるたびに描くプレビュー用。上限がなければ数千曲になり得るため、曲数の 2 乗の時間が
     かかる曲順の調整（`arrange`）は行わない。選ばれる曲の集合は `generate_circle_playlist` と同じ。
+
+    Args:
+        candidates: 選曲の候補（ライブラリ全体）。同じアルバムの曲数の上限に使う作品の枚数も、ここから求める。
+        request: 生成条件。
+        defaults: 生成の制約。
 
     Raises:
         ValueError: 条件が不正な場合。
@@ -312,15 +351,24 @@ def select_circle_tracks(
         bonus = preference_bonus(candidate, request.novelty, request.randomness, noise) if request.capped else 0.0
         scored.append((candidate, closeness, closeness + bonus))
 
-    chosen = _select_within_cap(ranked_order(scored, request.genre_mode, request.genres), request)
-    return [SelectedTrack(candidate=c, score=round(s, 4)) for c, s in chosen]
+    quota = album_quota(request.album_limit, candidates)
+    chosen, album_limited = _select_within_cap(ranked_order(scored, request.genre_mode, request.genres), request, quota)
+    return CircleSelection([SelectedTrack(candidate=c, score=round(s, 4)) for c, s in chosen], album_limited)
 
 
-def _select_within_cap(ranked: list[tuple[Candidate, float]], request: CircleRequest) -> list[tuple[Candidate, float]]:
+def _select_within_cap(
+    ranked: list[tuple[Candidate, float]], request: CircleRequest, quota: AlbumQuota | None
+) -> tuple[list[tuple[Candidate, float]], int]:
+    """上限と同じアルバムの曲数の上限を守って選び、（選んだ曲, アルバムの上限で選ばなかった曲数）を返す。
+
+    アルバムの上限で選ばなかった曲のうち、数えるのは選び終えた時点の上限にまだ収まる曲だけにする。
+    曲数の上限まで選べた場合や、再生時間の残りに収まらない曲は、アルバムの上限を緩めても選ばれないため数えない。
+    """
     cap_sec = None if request.duration_min is None else request.duration_min * 60.0
     chosen: list[tuple[Candidate, float]] = []
     seen_keys: set[str] = set()
     total = 0.0
+    limited_durations: list[float] = []
     for candidate, closeness in ranked:
         if request.track_count is not None and len(chosen) >= request.track_count:
             break
@@ -334,8 +382,16 @@ def _select_within_cap(ranked: list[tuple[Candidate, float]], request: CircleReq
         if request.avoid_duplicates and key in seen_keys:
             continue
 
+        if quota is not None and not quota.try_add(candidate.track):
+            limited_durations.append(duration)
+            continue
+
         seen_keys.add(key)
         chosen.append((candidate, closeness))
         total += duration
 
-    return chosen
+    if request.track_count is not None and len(chosen) >= request.track_count:
+        return chosen, 0
+
+    album_limited = sum(1 for d in limited_durations if cap_sec is None or total + d <= cap_sec)
+    return chosen, album_limited

@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 from conftest import ClassificationFactory, TrackFactory
@@ -13,7 +14,7 @@ from volumio_playlist_studio.artist_playlist import (
 )
 from volumio_playlist_studio.config import PlaylistDefaults
 from volumio_playlist_studio.models import Genre, Mood, TitleSource, Track
-from volumio_playlist_studio.playlist import Candidate, ChildrenMode, GenreMode
+from volumio_playlist_studio.playlist import REASON_ALBUM_LIMIT, Candidate, ChildrenMode, GenreMode
 
 DEFAULTS = PlaylistDefaults()
 
@@ -192,3 +193,31 @@ def test_selected_tracks_always_belong_to_selected_artists(
     assert len(first.tracks) == min(count, sum(1 for a in artists if a is not None and a.casefold() in keys))
     # 同じ条件・seed なら、候補の並びによらず同じ結果になる
     assert [t.track.id for t in first.tracks] == [t.track.id for t in second.tracks]
+
+
+def test_album_limit_counts_discs_of_whole_library(make_track: TrackFactory) -> None:
+    # コンピレーションの 2 枚目には指定したアーティストの曲がなくても、ライブラリにある 2 枚組として数える
+    disc1 = [
+        candidate(make_track, "A", rel_path=f"V/Compilation/CD1/{i:02d}.flac", album="Compilation") for i in range(6)
+    ]
+    disc2 = [
+        candidate(make_track, "B", rel_path=f"V/Compilation/CD2/{i:02d}.flac", album="Compilation") for i in range(3)
+    ]
+    request = ArtistRequest(artists=("A",), duration_min=None, track_count=6, album_limit=3)
+
+    result = generate_artist_playlist([*disc1, *disc2], request, DEFAULTS)
+
+    # N = 3 の 2 枚組は合計 4 曲まで
+    assert len(result.tracks) == 4
+    assert all(t.track.artist == "A" for t in result.tracks)
+    assert result.shortfall is not None
+    assert result.shortfall.excluded == {REASON_ALBUM_LIMIT: 2}
+    assert any("同じアルバムの曲数の上限" in s for s in result.shortfall.suggestions)
+
+
+def test_artist_without_album_limit_selects_from_one_album(make_track: TrackFactory) -> None:
+    tracks = [candidate(make_track, "A", rel_path=f"A/Album/{i:02d}.flac", album="Album") for i in range(6)]
+    request = ArtistRequest(artists=("A",), duration_min=None, track_count=6)
+
+    assert len(generate_artist_playlist(tracks, request, DEFAULTS).tracks) == 6
+    assert len(generate_artist_playlist(tracks, replace(request, album_limit=2), DEFAULTS).tracks) == 2

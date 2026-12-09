@@ -1,5 +1,6 @@
 import itertools
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -20,6 +21,7 @@ from volumio_playlist_studio.models import (
 )
 from volumio_playlist_studio.playlist import (
     PLAYLIST_MOODS,
+    REASON_ALBUM_LIMIT,
     REASON_DUPLICATE,
     REASON_GENRE,
     REASON_NO_DURATION,
@@ -29,6 +31,7 @@ from volumio_playlist_studio.playlist import (
     Candidate,
     GenreMode,
     PlaylistRequest,
+    SelectedTrack,
     add_item,
     duplicate_key,
     generate_playlist,
@@ -393,6 +396,8 @@ def test_suitability_of_unclassified_track_is_none() -> None:
         {"randomness": -0.1},
         {"min_track_sec": -1},
         {"min_track_sec": DEFAULTS.max_min_track_sec + 1},
+        {"album_limit": 0},
+        {"album_limit": DEFAULTS.max_album_limit + 1},
     ],
 )
 def test_invalid_requests_are_rejected(request_kwargs: dict[str, Any]) -> None:
@@ -409,6 +414,8 @@ def test_request_to_dict_is_json_friendly() -> None:
     assert data["genre_mode"] == "only"
     assert data["genres"] == ["jazz"]
     assert data["min_track_sec"] == 0
+    assert data["album_limit"] is None
+    assert PlaylistRequest(Mood.FOCUS, album_limit=3).to_dict()["album_limit"] == 3
 
 
 def test_novelty_prefers_tracks_never_used_before(
@@ -511,3 +518,201 @@ def test_generated_playlist_invariants(
         assert result.total_duration_sec >= (duration - DEFAULTS.duration_tolerance_min) * 60
 
     assert generate_playlist(candidates, request, DEFAULTS).tracks == result.tracks
+
+
+AlbumTrackFactory = Callable[..., Candidate]
+
+
+@pytest.fixture
+def album_track(make_track: TrackFactory, make_classification: ClassificationFactory) -> AlbumTrackFactory:
+    """フォルダとアルバムタグを指定した、リラックスに合う曲の候補を作る。fit が大きいほど適合度が高い。"""
+    counter = itertools.count(1)
+
+    def _make(folder: str, album: str | None, fit: float = 0.9, **track_overrides: object) -> Candidate:
+        number = next(counter)
+        classification = make_classification(relaxation=fit, energy=0.25, calmness=fit)
+        track = make_track(rel_path=f"{folder}/{number:03d}.flac", album=album, **track_overrides)
+        return Candidate(track, classification, classification.genre)
+
+    return _make
+
+
+def _album_library(album_track: AlbumTrackFactory) -> list[Candidate]:
+    """1 枚・2 枚組・3 枚組のアルバムを、どれも上限より多い 12 曲ずつ用意する。"""
+    single = [album_track("A/Single", "Single") for _ in range(12)]
+    double = [album_track(f"A/Double/CD{1 + i % 2}", "Double") for i in range(12)]
+    triple = [album_track(f"A/Triple/Disc {1 + i % 3}", "Triple") for i in range(12)]
+    return [*single, *double, *triple]
+
+
+def _per_album(tracks: list[SelectedTrack]) -> dict[str | None, int]:
+    return dict(Counter(t.track.album for t in tracks))
+
+
+@pytest.mark.parametrize(
+    ("per_disc", "expected"),
+    # issue #66 の表。N + (枚数 - 1) × floor(N / 2)
+    [(1, (1, 1, 1)), (2, (2, 3, 4)), (3, (3, 4, 5)), (4, (4, 6, 8))],
+)
+def test_album_limit_caps_tracks_per_album_by_disc_count(
+    album_track: AlbumTrackFactory, per_disc: int, expected: tuple[int, int, int]
+) -> None:
+    request = PlaylistRequest(Mood.RELAX, duration_min=None, track_count=30, album_limit=per_disc)
+
+    result = generate_playlist(_album_library(album_track), request, DEFAULTS)
+
+    assert _per_album(result.tracks) == dict(zip(("Single", "Double", "Triple"), expected, strict=True))
+    # 候補が足りなくても上限は破らず、不足の理由と緩和案にアルバムの上限を含める
+    assert result.shortfall is not None
+    assert result.shortfall.excluded[REASON_ALBUM_LIMIT] == 36 - sum(expected)
+    assert any("同じアルバムの曲数の上限" in s for s in result.shortfall.suggestions)
+
+
+def test_album_limit_counts_only_discs_in_library(album_track: AlbumTrackFactory) -> None:
+    # 2 枚組の 1 枚目のフォルダだけがある場合は 1 枚として数える
+    first_disc_only = [album_track("A/Double/CD1", "Double", disc_number=1) for _ in range(6)]
+    request = PlaylistRequest(Mood.RELAX, duration_min=None, track_count=6, album_limit=3)
+
+    assert len(generate_playlist(first_disc_only, request, DEFAULTS).tracks) == 3
+
+
+def test_album_limit_with_single_album_and_shortfall(album_track: AlbumTrackFactory) -> None:
+    candidates = [album_track("A/Only", "Only") for _ in range(10)]
+    request = PlaylistRequest(Mood.RELAX, duration_min=None, track_count=5, album_limit=2)
+
+    result = generate_playlist(candidates, request, DEFAULTS)
+
+    assert len(result.tracks) == 2
+    assert result.shortfall is not None
+    assert (result.shortfall.requested, result.shortfall.achieved) == (5, 2)
+    assert result.shortfall.excluded == {REASON_ALBUM_LIMIT: 8}
+
+
+def test_album_limit_without_candidates() -> None:
+    request = PlaylistRequest(Mood.RELAX, duration_min=None, track_count=5, album_limit=2)
+
+    result = generate_playlist([], request, DEFAULTS)
+
+    assert result.tracks == []
+    assert result.shortfall is not None
+    assert result.shortfall.excluded == {}
+    assert not any("同じアルバム" in s for s in result.shortfall.suggestions)
+
+
+def test_album_limit_selects_most_suitable_tracks_of_each_album(album_track: AlbumTrackFactory) -> None:
+    # どのディスクから選ぶかは決めず、適合度の高い順に選ぶ（2 枚組でも 1 枚目に偏ってよい）
+    disc1 = [album_track("A/Double/CD1", "Double", fit=0.95) for _ in range(5)]
+    disc2 = [album_track("A/Double/CD2", "Double", fit=0.7) for _ in range(5)]
+    request = PlaylistRequest(Mood.RELAX, duration_min=None, track_count=10, album_limit=3, randomness=0.0)
+
+    result = generate_playlist([*disc2, *disc1], request, DEFAULTS)
+
+    assert {t.track.id for t in result.tracks} == {c.track.id for c in disc1[:4]}
+
+
+def test_album_limit_treats_same_album_name_in_other_folders_as_other_albums(
+    album_track: AlbumTrackFactory,
+) -> None:
+    first = [album_track("Artist A/Best", "Best") for _ in range(4)]
+    second = [album_track("Artist B/Best", "Best") for _ in range(4)]
+    request = PlaylistRequest(Mood.RELAX, duration_min=None, track_count=8, album_limit=2)
+
+    result = generate_playlist([*first, *second], request, DEFAULTS)
+
+    folders = Counter(t.track.rel_path.rpartition("/")[0] for t in result.tracks)
+    assert folders == {"Artist A/Best": 2, "Artist B/Best": 2}
+
+
+def test_album_limit_does_not_apply_to_tracks_without_album(album_track: AlbumTrackFactory) -> None:
+    # アルバム情報がない曲は「不明なアルバム」にまとめず、上限の対象外にする
+    loose = [album_track("Loose", album) for album in [None, "", "  "] * 3]
+    request = PlaylistRequest(Mood.RELAX, duration_min=None, track_count=9, album_limit=1)
+
+    result = generate_playlist(loose, request, DEFAULTS)
+
+    assert len(result.tracks) == 9
+    assert result.shortfall is None
+
+
+def test_album_limit_with_duration_target(album_track: AlbumTrackFactory) -> None:
+    # 4 分の曲を 1 アルバム 2 曲まで。30 分には 8 曲（4 アルバム）が必要
+    candidates = [album_track(f"A/Album {a}", f"Album {a}") for a in range(5) for _ in range(6)]
+    request = PlaylistRequest(Mood.RELAX, duration_min=30, album_limit=2)
+
+    result = generate_playlist(candidates, request, DEFAULTS)
+
+    assert result.shortfall is None
+    assert max(_per_album(result.tracks).values()) == 2
+    assert 30 * 60 <= result.total_duration_sec <= (30 + DEFAULTS.duration_tolerance_min) * 60
+
+
+def test_album_limit_shortfall_in_duration(album_track: AlbumTrackFactory) -> None:
+    # 2 アルバム × 2 曲 × 4 分 = 16 分しか選べない
+    candidates = [album_track(f"A/Album {a}", f"Album {a}") for a in range(2) for _ in range(6)]
+    request = PlaylistRequest(Mood.RELAX, duration_min=30, album_limit=2)
+
+    result = generate_playlist(candidates, request, DEFAULTS)
+
+    assert result.total_duration_sec == 16 * 60
+    assert result.shortfall is not None
+    assert result.shortfall.unit == "seconds"
+    assert result.shortfall.excluded == {REASON_ALBUM_LIMIT: 8}
+
+
+def test_album_limit_counts_duplicates_as_duplicates(album_track: AlbumTrackFactory) -> None:
+    original = album_track("A/Album", "Album", fit=0.95, title="同じ曲", artist="X")
+    duplicate = album_track("A/Album", "Album", fit=0.9, title="同じ曲", artist="X")
+    other = album_track("A/Album", "Album", fit=0.85)
+    request = PlaylistRequest(Mood.RELAX, duration_min=None, track_count=3, album_limit=2, randomness=0.0)
+
+    result = generate_playlist([original, duplicate, other], request, DEFAULTS)
+
+    # 重複で除いた曲はアルバムの曲数に数えず、次の曲を選べる
+    assert {t.track.id for t in result.tracks} == {original.track.id, other.track.id}
+    assert result.shortfall is not None
+    assert result.shortfall.excluded == {REASON_DUPLICATE: 1}
+
+
+def test_album_limit_that_does_not_bind_keeps_selection(album_track: AlbumTrackFactory) -> None:
+    # どの曲も別のアルバムなら、上限 1 曲でも制限なしと同じ曲・同じ曲順になる
+    candidates = [album_track(f"A/Album {i}", f"Album {i}", fit=0.6 + i * 0.01) for i in range(30)]
+    request = PlaylistRequest(Mood.RELAX, duration_min=60, seed=7)
+
+    unlimited = generate_playlist(candidates, request, DEFAULTS)
+    limited = generate_playlist(candidates, replace(request, album_limit=1), DEFAULTS)
+
+    assert [t.track.id for t in limited.tracks] == [t.track.id for t in unlimited.tracks]
+    assert limited.shortfall == unlimited.shortfall
+
+
+@settings(max_examples=40)
+@given(
+    albums=st.lists(st.tuples(st.integers(1, 3), st.integers(1, 8)), min_size=1, max_size=6),
+    per_disc=st.integers(DEFAULTS.min_album_limit, DEFAULTS.max_album_limit),
+    count=st.integers(1, 40),
+    seed=st.integers(0, 1000),
+)
+def test_album_limit_is_never_exceeded(albums: list[tuple[int, int]], per_disc: int, count: int, seed: int) -> None:
+    candidates: list[Candidate] = []
+    for album_index, (discs, per_disc_tracks) in enumerate(albums):
+        for disc in range(1, discs + 1):
+            for number in range(per_disc_tracks):
+                track = replace(
+                    _hypothesis_track(len(candidates) + 1, number, 240.0),
+                    rel_path=f"A/Album {album_index}/CD{disc}/{number:02d}.flac",
+                    album=f"Album {album_index}",
+                )
+                candidates.append(Candidate(track, None, None))
+
+    request = PlaylistRequest(
+        Mood.OMAKASE, duration_min=None, track_count=count, album_limit=per_disc, randomness=0.5, seed=seed
+    )
+
+    result = generate_playlist(candidates, request, DEFAULTS)
+
+    per_album = _per_album(result.tracks)
+    for album_index, (discs, _) in enumerate(albums):
+        # 1 枚目は N 曲まで、2 枚目以降は 1 枚につき N の半分（切り捨て）まで加えられる
+        assert per_album.get(f"Album {album_index}", 0) <= per_disc + (discs - 1) * (per_disc // 2)
+
+    assert len(result.tracks) <= count

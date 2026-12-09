@@ -337,6 +337,8 @@ def test_playlist_round_trip_keeps_detail_options(demo: sqlite3.Connection) -> N
     at.slider(key="pl_duration").set_value(90).run()
     at.radio(key="pl_children").set_value(ChildrenMode.INCLUDE).run()
     at.number_input(key="pl_min_track_sec").set_value(30).run()
+    at.checkbox(key="pl_album_limit_on").check().run()
+    at.number_input(key="pl_album_limit").set_value(4).run()
     at.slider(key="pl_novelty").set_value(0.8).run()
     at.slider(key="pl_randomness").set_value(0.9).run()
     at.checkbox(key="pl_artist").uncheck().run()
@@ -352,6 +354,8 @@ def test_playlist_round_trip_keeps_detail_options(demo: sqlite3.Connection) -> N
     assert at.slider(key="pl_duration").value == 90
     assert at.radio(key="pl_children").value == ChildrenMode.INCLUDE
     assert at.number_input(key="pl_min_track_sec").value == 30
+    assert at.checkbox(key="pl_album_limit_on").value
+    assert at.number_input(key="pl_album_limit").value == 4
     assert at.slider(key="pl_novelty").value == 0.8
     assert at.slider(key="pl_randomness").value == 0.9
     assert not at.checkbox(key="pl_artist").value

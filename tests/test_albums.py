@@ -5,9 +5,13 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from volumio_playlist_studio.albums import (
+    AlbumOverrun,
+    AlbumQuota,
+    album_overruns,
     album_track_limit,
     album_work_disc_counts,
     album_work_key,
+    count_albums,
     strip_disc_label,
 )
 from volumio_playlist_studio.models import TitleSource, TrackMetadata
@@ -300,3 +304,170 @@ def test_album_track_limit_properties(per_disc: int, discs: int) -> None:
 def test_album_track_limit_rejects_values_below_one(per_disc: int, discs: int) -> None:
     with pytest.raises(ValueError, match="at least 1"):
         album_track_limit(per_disc, discs)
+
+
+@pytest.mark.parametrize(
+    "albums",
+    [
+        ["Album (Disc 1)", "Album (Disc 2)"],
+        ["Album", "Album [CD2]"],  # 1 枚目だけ表記がない
+        ["Album CD1", "Album - Disc 2"],  # 表記の書き方が違っても、除いた名前が同じならまとめる
+        ["Ａｌｂｕｍ（Disc 1）", "Album (Disc 2)"],  # 全角・半角の違い
+    ],
+)
+def test_album_tags_with_trailing_disc_label_in_one_folder_are_one_work(albums: list[str]) -> None:
+    # 1 つのフォルダに全ディスクが入り、ディスク番号タグがなく、アルバムタグの末尾の表記だけで分かれている場合
+    tracks = [_meta(f"Artist/Album/{i:02d}.flac", album=album) for i, album in enumerate(albums)]
+
+    assert len({album_work_key(t) for t in tracks}) == 1
+    assert list(album_work_disc_counts(tracks).values()) == [2]
+
+
+@pytest.mark.parametrize(
+    "albums",
+    [
+        ["Album (Disc 1)", "Album [Disc 1]"],  # 括弧の種類だけが違う
+        ["Album (Disc 1)", "Album (disc 1)"],  # 大文字・小文字だけが違う
+        ["Album CD1", "Album CD01"],  # 先頭の 0 の有無だけが違う
+        ["Album", "Album (Disc 1)"],  # 表記のないタグは 1 枚目とみなす
+        ["Album", "Album", "Album CD 1", "Ａｌｂｕｍ ＣＤ１"],
+    ],
+)
+def test_album_tag_spelling_variants_of_same_disc_do_not_add_discs(albums: list[str]) -> None:
+    tracks = [_meta(f"Artist/Album/{i:02d}.flac", album=album) for i, album in enumerate(albums)]
+
+    assert len({album_work_key(t) for t in tracks}) == 1
+    assert list(album_work_disc_counts(tracks).values()) == [1]
+
+
+def test_album_tag_disc_numbers_count_distinct_discs() -> None:
+    tracks = [
+        _meta("Artist/Album/01.flac", album="Album"),  # 1 枚目
+        _meta("Artist/Album/02.flac", album="Album (Disc 1)"),
+        _meta("Artist/Album/03.flac", album="Album [CD 02]"),
+        _meta("Artist/Album/04.flac", album="Album - disc3"),
+        _meta("Artist/Album/05.flac", album="Album CD3"),
+    ]
+
+    assert list(album_work_disc_counts(tracks).values()) == [3]
+
+
+def test_album_tags_with_trailing_disc_label_in_disc_folders_are_one_work() -> None:
+    tracks = [
+        _meta("Artist/Album CD1/01.flac", album="Album (Disc 1)"),
+        _meta("Artist/Album CD1/02.flac", album="Album (Disc 1)"),
+        _meta("Artist/Album CD2/01.flac", album="Album (Disc 2)"),
+    ]
+
+    assert len({album_work_key(t) for t in tracks}) == 1
+    # フォルダの数とアルバムタグの表記の数はどちらも 2 で、2 枚組として数える
+    assert list(album_work_disc_counts(tracks).values()) == [2]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Album (Disc 1)", "Other (Disc 2)"),  # 表記を除いた名前が違う
+        ("AlbumCD1", "AlbumCD2"),  # 表記の前に区切りがない（語の一部と区別できない）
+        ("CD1", "CD2"),  # 名前全体が表記の場合は、除くと名前が残らないため除かない
+        ("Album CD1 Bonus", "Album CD2 Bonus"),  # 表記の後に続きがある
+    ],
+)
+def test_album_tags_that_differ_after_stripping_are_other_works(first: str, second: str) -> None:
+    assert album_work_key(_meta("Artist/Album/01.flac", album=first)) != album_work_key(
+        _meta("Artist/Album/02.flac", album=second)
+    )
+
+
+def test_album_quota_allows_limit_for_disc_count() -> None:
+    single = [_meta(f"A/Single/{i:02d}.flac", album="Single") for i in range(6)]
+    double = [_meta(f"A/Double/CD{1 + i % 2}/{i:02d}.flac", album="Double") for i in range(8)]
+    triple = [_meta(f"A/Triple/Disc {1 + i % 3}/{i:02d}.flac", album="Triple") for i in range(9)]
+    quota = AlbumQuota(3, album_work_disc_counts([*single, *double, *triple]))
+
+    # N = 3 なら 1 枚 3 曲・2 枚組 4 曲・3 枚組 5 曲まで。上限を超えた曲は数えない
+    assert [quota.try_add(t) for t in single] == [True] * 3 + [False] * 3
+    assert [quota.try_add(t) for t in double] == [True] * 4 + [False] * 4
+    assert [quota.try_add(t) for t in triple] == [True] * 5 + [False] * 4
+
+
+def test_album_quota_does_not_limit_tracks_without_album_and_treats_unknown_works_as_single_disc() -> None:
+    quota = AlbumQuota(2, {})
+
+    assert all(quota.try_add(_meta(f"Loose/{i:02d}.flac", album=None)) for i in range(5))
+    # 枚数が分からない作品（ライブラリの外の曲など）は 1 枚として数え、2 枚組の上限（3 曲）にはしない
+    assert [quota.try_add(_meta(f"A/CD{disc}/01.flac")) for disc in (1, 2, 3)] == [True, True, False]
+
+
+def test_album_quota_counts_each_work_separately() -> None:
+    quota = AlbumQuota(1, {})
+    first = _meta("Artist A/Best/01.flac", album="Best")
+    second = _meta("Artist B/Best/01.flac", album="Best")  # 同じアルバム名でも別のフォルダなら別の作品
+
+    assert quota.try_add(first)
+    assert quota.try_add(second)
+    assert not quota.try_add(replace(first, rel_path="Artist A/Best/02.flac"))
+
+
+@pytest.mark.parametrize("per_disc", [0, -1])
+def test_album_quota_rejects_limit_below_one(per_disc: int) -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        AlbumQuota(per_disc, {})
+
+
+def test_album_overruns_reports_works_over_limit_in_order_of_appearance() -> None:
+    double = [_meta(f"A/Double/CD{disc}/{i:02d}.flac", album="Double") for disc in (1, 2) for i in range(3)]
+    single = [_meta(f"A/Single/{i:02d}.flac", album="Single") for i in range(3)]
+    within = [_meta(f"A/Within/{i:02d}.flac", album="Within") for i in range(2)]
+    loose = [_meta(f"Loose/{i:02d}.flac", album=None) for i in range(5)]
+    counts = album_work_disc_counts([*double, *single, *within, *loose])
+
+    # N = 2 なら 1 枚 2 曲・2 枚組 3 曲まで。アルバムタグのない曲は数えない
+    overruns = album_overruns([*single, *within, *loose, *double], 2, counts)
+
+    assert overruns == [AlbumOverrun("Single", 3, 2), AlbumOverrun("Double", 6, 3)]
+    assert album_overruns([*single[:2], *double[:3], *loose], 2, counts) == []
+
+
+def test_count_albums_counts_works_excluding_tracks_without_album() -> None:
+    tracks = [
+        _meta("A/Double/CD1/01.flac", album="Double"),
+        _meta("A/Double/CD2/01.flac", album="Double"),
+        _meta("A/Best/01.flac", album="Best"),
+        _meta("B/Best/01.flac", album="Best"),
+        _meta("Loose/01.flac", album=None),
+        _meta("Loose/02.flac", album=""),
+    ]
+
+    assert count_albums(tracks) == 3
+    assert count_albums([]) == 0
+
+
+def test_album_overruns_shows_album_name_without_disc_label() -> None:
+    # 曲数と上限は複数枚組全体の値のため、最初の曲のタグの「(Disc 2)」は表示名から除く
+    tracks = [
+        _meta("A/Album/01.flac", album="Album (Disc 2)", disc_number=2),
+        _meta("A/Album/02.flac", album="Album (Disc 1)", disc_number=1),
+        _meta("A/Album/03.flac", album="Album (Disc 1)", disc_number=1),
+        _meta("A/Album/04.flac", album="Album (Disc 2)", disc_number=2),
+    ]
+    whole_label = [_meta(f"B/CD1/{i:02d}.flac", album="CD1") for i in range(2)]
+    plain = [_meta(f"C/Best/{i:02d}.flac", album="ベスト！") for i in range(2)]
+    # 表記は全角でも除き、名前の全角の記号・空白は正規化せずにタグのまま表示する
+    full_width = [
+        _meta("D/Live/01.flac", album=" ライブ　〜夏①〜！ （ＣＤ２）"),
+        _meta("D/Live/02.flac", album="ライブ 〜夏1〜! (Disc 1)"),
+    ]
+    # 1 文字（"⒈" は正規化すると "1."）が名前と表記の区切りにまたがり、元のタグで区切れない場合は正規化した名前
+    straddling = [_meta(f"E/Live/{i:02d}.flac", album="Live ⒈cd2") for i in range(2)]
+    every = [*tracks, *whole_label, *plain, *full_width, *straddling]
+    counts = album_work_disc_counts(every)
+
+    # N = 1 なら 2 枚組でも 1 曲まで。名前全体が表記のタグと、表記のないタグはそのまま表示する
+    assert album_overruns(every, 1, counts) == [
+        AlbumOverrun("Album", 4, 1),
+        AlbumOverrun("CD1", 2, 1),
+        AlbumOverrun("ベスト！", 2, 1),
+        AlbumOverrun("ライブ　〜夏①〜！", 2, 1),
+        AlbumOverrun("Live 1", 2, 1),
+    ]

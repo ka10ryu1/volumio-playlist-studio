@@ -6,6 +6,7 @@
 
 from dataclasses import replace
 
+from volumio_playlist_studio.albums import album_track_limit
 from volumio_playlist_studio.artist_playlist import ArtistRequest, artist_key
 from volumio_playlist_studio.gui.widgets import genre_label
 from volumio_playlist_studio.models import (
@@ -73,6 +74,9 @@ def condition_summary(request: Request) -> str:
         parts.append(items["長さ"])
 
     parts.append(items["ジャンル"])
+    if request.album_limit is not None:
+        parts.append(f"同じアルバムは CD 1 枚 {request.album_limit} 曲まで")
+
     if isinstance(request, PlaylistRequest) and request.relaxed:
         parts.append("条件を緩和")
 
@@ -116,6 +120,7 @@ def condition_items(request: Request, source: ClassificationSource | None) -> li
         ("ジャンル", genres),
         ("子供向けの曲", CHILDREN_MODE_LABELS[request.children_mode]),
         ("短い曲を除外", f"{request.min_track_sec} 秒未満" if request.min_track_sec else "しない"),
+        ("同じアルバムの曲数の上限", _album_limit_label(request.album_limit)),
     ]
     if _uses_preferences(request):
         items += [("選曲の意外性", f"{request.novelty:.1f}"), ("ランダム性", f"{request.randomness:.1f}")]
@@ -225,6 +230,16 @@ def _length_label(duration_min: int | None, track_count: int | None) -> str:
         return f"{track_count} 曲"
 
     return "なし"
+
+
+def _album_limit_label(album_limit: int | None) -> str:
+    if album_limit is None:
+        return "制限しない"
+
+    return (
+        f"CD 1 枚 {album_track_limit(album_limit, 1)} 曲（2 枚組 {album_track_limit(album_limit, 2)} 曲・"
+        f"3 枚組 {album_track_limit(album_limit, 3)} 曲）"
+    )
 
 
 def _yes_no(value: bool) -> str:

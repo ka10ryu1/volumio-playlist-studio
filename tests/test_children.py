@@ -417,7 +417,7 @@ def test_circle_follows_children_mode(
 ) -> None:
     request = CircleRequest(Mood.RELAX, radius=DEFAULTS.max_circle_radius, children_mode=mode)
 
-    chosen = select_circle_tracks(mixed_library, request, DEFAULTS)
+    chosen = select_circle_tracks(mixed_library, request, DEFAULTS).tracks
 
     assert flags_of([t.candidate for t in chosen]) == expected
 
