@@ -148,6 +148,26 @@ def test_sibling_folders_with_trailing_disc_label_are_one_work(folders: list[str
     assert list(album_work_disc_counts(tracks).values()) == [2]
 
 
+@pytest.mark.parametrize(
+    "rel_paths",
+    [
+        [
+            "Artist/ベスト！/01.flac",
+            "Artist/ベスト！/CD2/02.flac",
+        ],  # 1 枚目は作品のフォルダ、2 枚目はディスクのフォルダ
+        ["Artist/ベスト！/CD1/01.flac", "Artist/ベスト！ CD2/02.flac"],  # ディスクのフォルダと末尾の表記の混在
+        ["Artist/Ａｌｂｕｍ/Disc 1/01.flac", "Artist/Album/Disc 2/02.flac"],  # 全角・半角の違い
+        ["ﾍﾞｽﾄ/CD1/01.flac", "ベスト/02.flac"],  # ライブラリ直下の作品
+    ],
+)
+def test_disc_folders_and_work_folders_are_compared_in_same_form(rel_paths: list[str]) -> None:
+    # ディスクのフォルダ（「CD2」）を除いた親フォルダの名前も、表記のないフォルダと同じ規則でそろえて比べる
+    tracks = [_meta(path) for path in rel_paths]
+
+    assert len({album_work_key(t) for t in tracks}) == 1
+    assert list(album_work_disc_counts(tracks).values()) == [2]
+
+
 def test_trailing_disc_label_folders_are_grouped_only_within_same_parent_and_album() -> None:
     base = _meta("Artist A/Album CD1/01.flac")
     other_parent = _meta("Artist B/Album CD2/01.flac")

@@ -75,7 +75,8 @@ def album_work_key(track: TrackMetadata) -> str | None:
     複数枚組を 1 つの作品にまとめる。"Album/CD1" のように名前全体がディスクの表記のフォルダは 1 つ上の
     フォルダ（"Album"）として、"Album CD1"・"Album (Disc 2)" のように末尾がディスクの表記のフォルダは、
     同じ親フォルダにある表記を除いた名前のフォルダ（"Album"）として扱う。表記のない "Album" と同じ作品に
-    できるよう、曲のフォルダ名（末尾の 1 階層）は表記の有無によらず NFKC で正規化し、前後の空白を除いて比べる。
+    できるよう、作品のフォルダ名（ディスクのフォルダでは 1 つ上のフォルダ名）はどの場合も NFKC で正規化し、
+    前後の空白を除いて比べる。
     同じアルバム名でも、別のフォルダにあれば別の作品になる。アルバムタグもキーに含めるため、ディスクのフォルダではないものを誤ってまとめても、
     アルバムタグの違う曲どうしは同じ作品にならない。アルバムタグがない曲は、1 つの「不明なアルバム」に
     まとめると無関係な曲どうしが同じ上限を分け合うことになるため、キーを作らない。
@@ -136,11 +137,20 @@ def album_track_limit(per_disc_limit: int, disc_count: int) -> int:
 
 
 def _work_folder(rel_path: str) -> str:
-    """作品のフォルダ。ディスクごとのフォルダに入っている場合は、ディスクの表記を除いたフォルダを返す。"""
+    """作品のフォルダ。ディスクごとのフォルダに入っている場合は、ディスクの表記を除いたフォルダを返す。
+
+    作品のフォルダの名前（末尾の 1 階層）は、どの場合も `_normalized_folder_name` と同じ規則でそろえる。
+    ディスクのフォルダ（「CD2」）の親、末尾の表記を除いた名前、表記のないフォルダを、同じ形で比べるため。
+    """
     folder = rel_path.rpartition("/")[0]
     parent, _, name = folder.rpartition("/")
     base = strip_disc_label(name)
     if base == "":
+        # 名前全体がディスクの表記なら、1 つ上のフォルダを作品のフォルダとして同じ規則でそろえる
+        parent, _, name = parent.rpartition("/")
+        base = None
+
+    if not name:
         return parent
 
     work_name = _normalized_folder_name(name) if base is None else base
