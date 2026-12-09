@@ -188,3 +188,34 @@ def test_children_threshold_migration_without_saved_settings(tmp_path: Path, mon
     assert settings_store.get_value(upgraded, settings_store.JEV_SETTINGS_KEY) is None
     assert settings_store.get_jev_settings(upgraded).children_threshold == 0.9
     upgraded.close()
+
+
+def test_tracks_keep_data_after_adding_disc_number(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "db.sqlite3"
+    # ディスク番号とタグの読み取り方法のバージョンの列を追加する前のバージョン（10）の DB を作る
+    with monkeypatch.context() as patched:
+        patched.setattr(database, "MIGRATIONS", database.MIGRATIONS[:10])
+        patched.setattr(database, "SCHEMA_VERSION", 10)
+        old = connect(path)
+        with transaction(old):
+            old.execute(
+                "INSERT INTO tracks (library_root, rel_path, album, track_number, file_size, mtime_ns, first_seen_at, "
+                "updated_at) VALUES ('/m', 'a/01.flac', 'アルバム', 1, 10, 5, 'now', 'now')"
+            )
+            old.execute(
+                "INSERT INTO evaluations (track_id, split, genre_label, added_at) VALUES (1, 'tuning', 'pop', 'now')"
+            )
+
+        old.close()
+
+    upgraded = connect(path)
+
+    assert current_version(upgraded) == SCHEMA_VERSION
+    row = upgraded.execute(
+        "SELECT rel_path, album, track_number, file_size, mtime_ns, disc_number, tag_read_version FROM tracks"
+    ).fetchone()
+    # 既存の曲はディスク番号を読む前の方法（tags-1）で読んだものとし、次のスキャンで読み直す
+    assert tuple(row) == ("a/01.flac", "アルバム", 1, 10, 5, None, "tags-1")
+    assert tuple(upgraded.execute("SELECT track_id, genre_label FROM evaluations").fetchone()) == (1, "pop")
+    upgraded.close()
+    assert (tmp_path / "db.sqlite3.bak-v10").exists()

@@ -26,6 +26,9 @@ JEV_QUESTION_VERSION = "jev-questions-2"
 JEV_MOOD_QUESTION_VERSION = "jev-mood-questions-2"
 # アルバム単位の判定（子供向けか）の質問定義のバージョン。曲の質問とは別に管理し、更新しても曲の再判定の対象にはしない
 JEV_ALBUM_QUESTION_VERSION = "jev-album-questions-1"
+# タグの読み取り方法（読む項目や解釈）のバージョン。更新すると、ファイルが変わっていない曲も次のスキャンで
+# タグを 1 回だけ読み直す（音響解析はやり直さない）。tags-2 でディスク番号を読むようにした
+TAG_READ_VERSION = "tags-2"
 
 # 対応する拡張子。タグ取得は mutagen、音響解析は librosa（soundfile 経由）で行う。
 # M4A/AAC は libsndfile が対応していないため、タグのみ取得し音響解析はエラーとして記録する。

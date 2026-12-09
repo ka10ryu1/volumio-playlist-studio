@@ -265,6 +265,13 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        # ディスク番号のタグ（アルバムの曲数の上限で、複数枚組の枚数を数えるために使う）と、タグを読んだときの
+        # 読み取り方法のバージョン（config.TAG_READ_VERSION）。既存の行はディスク番号を読む前の方法（tags-1）で
+        # 読んだものとし、ファイルが変わっていなくても次のスキャンでタグを読み直させる
+        "ALTER TABLE tracks ADD COLUMN disc_number INTEGER",
+        "ALTER TABLE tracks ADD COLUMN tag_read_version TEXT NOT NULL DEFAULT 'tags-1'",
+    ),
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)

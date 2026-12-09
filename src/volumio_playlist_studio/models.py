@@ -121,6 +121,7 @@ class TrackMetadata:
         title_source: 曲名をタグから得たか、ファイル名から補完したか。
         tags_repaired: 文字化けしたタグを修復したか。
         quick_hash: 重複検出用に、ファイルサイズと先頭・末尾から求めたハッシュ。
+        disc_number: 複数枚組のディスク番号（タグの "1/2" などの先頭の数字）。
     """
 
     rel_path: str
@@ -140,6 +141,9 @@ class TrackMetadata:
     title_source: TitleSource | None
     tags_repaired: bool
     quick_hash: str | None
+    # 後から追加した項目。タグを読まずに作る値（架空のデータなど）では省略できるよう既定値を持たせ、
+    # `Track` が後に追加する必須の項目と両立させるためキーワード専用にする
+    disc_number: int | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)

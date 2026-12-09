@@ -14,7 +14,7 @@ from volumio_playlist_studio.models import TitleSource, TrackMetadata
 _HASH_CHUNK_BYTES = 64 * 1024
 
 _YEAR = re.compile(r"(?<!\d)(\d{4})(?!\d)")
-_TRACK_NUMBER = re.compile(r"^\s*(\d+)")
+_LEADING_NUMBER = re.compile(r"^\s*(\d+)")
 # ファイル名先頭のトラック番号（例: "01 - ", "1-03. ", "07_"）
 # 4 桁以上の数字（"2001 Space Song" の年など）はトラック番号とみなさない
 _LEADING_TRACK_NUMBER = re.compile(r"^\s*(?:\d{1,2}[-.])?\d{1,3}(?!\d)\s*[-._)\]]?\s+|^\s*\d{1,3}(?!\d)[-._]\s*")
@@ -128,7 +128,7 @@ def read_metadata(path: Path, rel_path: str) -> TagReadResult:
         album=album,
         genre=genre,
         year=_parse_year(tags.get("date") or tags.get("year")),
-        track_number=_parse_track_number(tags.get("tracknumber")),
+        track_number=_parse_leading_number(tags.get("tracknumber")),
         duration_sec=_positive_float(getattr(info, "length", None)),
         bitrate=_positive_int(getattr(info, "bitrate", None)),
         sample_rate=_positive_int(getattr(info, "sample_rate", None)),
@@ -140,6 +140,8 @@ def read_metadata(path: Path, rel_path: str) -> TagReadResult:
         title_source=TitleSource.TAG if title else (TitleSource.FILENAME if fallback_title else None),
         tags_repaired=repaired_title or repaired_artist or repaired_album or repaired_genre,
         quick_hash=file_hash,
+        # 総枚数（"1/2" の 2）は読まない。アルバムの曲数の上限は、ライブラリにある枚数で決めるため
+        disc_number=_parse_leading_number(tags.get("discnumber")),
     )
     return TagReadResult(metadata=metadata, error=error)
 
@@ -175,11 +177,12 @@ def _parse_year(value: str | None) -> int | None:
     return None if match is None else int(match.group(1))
 
 
-def _parse_track_number(value: str | None) -> int | None:
+def _parse_leading_number(value: str | None) -> int | None:
+    """トラック番号・ディスク番号のタグ（"3/12" など）から、先頭の数字を取り出す。"""
     if value is None:
         return None
 
-    match = _TRACK_NUMBER.match(value)
+    match = _LEADING_NUMBER.match(value)
     return None if match is None else int(match.group(1))
 
 

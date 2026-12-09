@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from conftest import CALM, ClassificationFactory
 
-from volumio_playlist_studio.config import AnalysisParams, JevSettings
+from volumio_playlist_studio.config import TAG_READ_VERSION, AnalysisParams, JevSettings
 from volumio_playlist_studio.models import Attribute, Genre, Mood, TitleSource, TrackMetadata
 from volumio_playlist_studio.storage import settings_store
 from volumio_playlist_studio.storage.analysis import (
@@ -52,7 +52,7 @@ from volumio_playlist_studio.storage.playlists import (
     set_feedback,
     track_usage_counts,
 )
-from volumio_playlist_studio.storage.tracks import get_track, upsert_track
+from volumio_playlist_studio.storage.tracks import get_track, load_snapshots, upsert_track
 
 ROOT = "/music"
 
@@ -97,6 +97,20 @@ def test_invalid_analysis_params_are_not_saved(db: sqlite3.Connection) -> None:
         settings_store.set_analysis_params(db, AnalysisParams(segment_count=0))
 
     assert settings_store.get_analysis_params(db) == AnalysisParams()
+
+
+def test_disc_number_is_saved_with_current_tag_read_version(db: sqlite3.Connection) -> None:
+    track_id = _add(db, "a.flac", disc_number=2)
+
+    track = get_track(db, track_id)
+    assert track is not None
+    assert track.disc_number == 2
+    assert load_snapshots(db, ROOT)["a.flac"].tag_read_version == TAG_READ_VERSION
+    # タグを読み直してディスク番号がなくなった場合は消す
+    _add(db, "a.flac")
+    updated = get_track(db, track_id)
+    assert updated is not None
+    assert updated.disc_number is None
 
 
 def test_features_mark_track_as_analyzed_until_file_changes(db: sqlite3.Connection) -> None:
