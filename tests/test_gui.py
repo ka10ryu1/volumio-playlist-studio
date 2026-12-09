@@ -296,6 +296,8 @@ def test_playlist_round_trip_keeps_unsaved_inputs_and_draft(demo: sqlite3.Connec
     at.radio(key="pl_length").set_value("曲数").run()
     at.number_input(key="pl_count").set_value(7).run()
     at.number_input(key="pl_seed").set_value(2024).run()
+    unapplied = [i.value for i in at.info if "まだ曲一覧に反映されていません" in i.value]
+    assert unapplied
     navigate(at, "settings")
     assert [t.value for t in at.title] == ["設定"]
     assert not draft_rows(at)
@@ -306,6 +308,8 @@ def test_playlist_round_trip_keeps_unsaved_inputs_and_draft(demo: sqlite3.Connec
     assert at.number_input(key="pl_count").value == 7
     assert at.number_input(key="pl_seed").value == 2024
     assert draft_titles(at) == before
+    # 画面移動では再生成せず、戻った後も未反映の条件として同じ案内を表示する
+    assert [i.value for i in at.info if "まだ曲一覧に反映されていません" in i.value] == unapplied
 
 
 def test_playlist_page_opens_manage_page_after_saving(demo: sqlite3.Connection) -> None:

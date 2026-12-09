@@ -15,6 +15,14 @@ from volumio_playlist_studio.catalog import load_candidates
 from volumio_playlist_studio.config import PlaylistDefaults
 from volumio_playlist_studio.gui.context import PageContext
 from volumio_playlist_studio.gui.views import mood_map_panel
+from volumio_playlist_studio.gui.views.playlist_conditions import (
+    Request,
+    center_label,
+    condition_items,
+    condition_summary,
+    playlist_title,
+    unapplied_changes,
+)
 from volumio_playlist_studio.gui.views.playlist_tracks import close_player, track_list
 from volumio_playlist_studio.gui.widgets import (
     format_duration,
@@ -79,8 +87,6 @@ _SAVE_TAB = "3. 保存"
 # 円の中心の選択肢のうち、自由記述の雰囲気を表す値の接頭辞（既存の雰囲気は Mood の値そのもの）
 _CUSTOM_CENTER_PREFIX = "custom:"
 _MAX_SEED = 1_000_000
-# プレイリスト名に並べるアーティストの数。残りは「ほか N 組」とする
-_TITLE_ARTISTS = 2
 _SECONDS_PER_MINUTE = 60
 _CAP_NONE = "なし"
 _CAP_DURATION = "再生時間"
@@ -109,12 +115,12 @@ _INPUT_KEYS = (
     "pl_name",
     "pl_edit_track",
 )
+# 一部の作成方法でだけ表示する入力欄
+_METHOD_INPUT_KEYS = (_MOOD_KEY, _CENTER_KEY, _ARTISTS_KEY, _ARTIST_MOOD_KEY, "pl_radius", "pl_cap", "pl_length")
 _INPUT_VALUES_KEY = "pl_input_values"
 _SUGGESTED_GENRE_KEY = "pl_suggested_genre"
 _GENRE_APPLIED_KEY = "pl_genre_applied"
 
-# ArtistRequest は PlaylistRequest の派生のため、型で分岐するときは ArtistRequest を先に判定する
-type Request = PlaylistRequest | CircleRequest | ArtistRequest
 type Result = GenerationResult[PlaylistRequest] | GenerationResult[CircleRequest] | GenerationResult[ArtistRequest]
 
 
@@ -132,6 +138,19 @@ class _Options:
     avoid_duplicates: bool
     smooth_order: bool
     seed: int
+
+
+@dataclass(frozen=True)
+class _Conditions:
+    """条件の欄の入力。
+
+    Attributes:
+        current: 入力中の条件。雰囲気・アーティスト・ジャンルが足りず組み立てられない場合は None。
+        requested: 「プレイリストを生成」が押され、入力に不足がない場合に、生成する条件。
+    """
+
+    current: Request | None
+    requested: Request | None
 
 
 def preserve_inputs() -> None:
@@ -220,7 +239,7 @@ def render(
     custom_moods = list_custom_moods(ctx.conn)
     st.caption("1 条件を選ぶ → 2 曲を編集 → 3 保存（一覧・削除・Volumio への登録はプレイリスト管理画面）")
     with st.expander("1. 選曲の条件", expanded=genre_applied or _RESULT_KEY not in st.session_state):
-        request = _conditions_panel(defaults, ctx, candidates, custom_moods, on_manage)
+        conditions = _conditions_panel(defaults, ctx, candidates, custom_moods, on_manage)
 
     # 円で選ぶ場合は、条件の欄の中にマップを描く。
     # アーティストで選ぶ場合は、ライブラリ全体のマップは選曲と関係が薄いため描かない
@@ -228,8 +247,8 @@ def render(
         with st.expander("雰囲気マップ"):
             mood_map_panel.render(candidates, custom_moods, selected=st.session_state.get(_MOOD_KEY))
 
-    if request is not None:
-        _generate(candidates, request, defaults, ctx.classification_source)
+    if conditions.requested is not None:
+        _generate(candidates, conditions.requested, defaults, ctx.classification_source)
         st.rerun()
 
     result: Result | None = st.session_state.get(_RESULT_KEY)
@@ -242,7 +261,7 @@ def render(
         edit_tab, save_tab = st.tabs([_EDIT_TAB, _SAVE_TAB], key=_TABS_KEY, on_change="rerun")
         with edit_tab:
             _shortfall_notice(candidates, result, defaults, ctx.classification_source)
-            _draft_editor(ctx, candidates, result)
+            _draft_editor(ctx, candidates, result, conditions.current)
 
         with save_tab:
             _save_section(ctx, result, on_manage)
@@ -254,10 +273,16 @@ def _conditions_panel(
     candidates: list[Candidate],
     custom_moods: list[CustomMood],
     on_manage: Callable[[int | None], None] | None,
-) -> Request | None:
+) -> _Conditions:
     # 入力は都度セッションに反映する。曲の編集やページ移動で、未生成の条件も失わないようにする。
     if _SEED_KEY not in st.session_state:
         st.session_state[_SEED_KEY] = int(datetime.now().timestamp()) % _MAX_SEED
+
+    # 作成方法ごとの入力欄は、表示しない間に Streamlit が値を破棄する。作成方法を切り替えて戻したときに
+    # 条件が変わって未反映と表示されないよう、セッション状態に値を設定し直して破棄させない
+    for key in _METHOD_INPUT_KEYS:
+        if key in st.session_state:
+            st.session_state[key] = st.session_state[key]
 
     for key, value in {
         _METHOD_KEY: CreationMethod.MOOD,
@@ -293,23 +318,16 @@ def _conditions_panel(
         return _mood_conditions(defaults, ctx)
 
 
-def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext) -> PlaylistRequest | None:
+def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext) -> _Conditions:
     mood = st.selectbox("雰囲気", PLAYLIST_MOODS, format_func=MOOD_LABELS.__getitem__, key=_MOOD_KEY, filter_mode=None)
     length = st.radio("長さの指定", [_CAP_DURATION, _CAP_COUNT], horizontal=True, key="pl_length")
     duration, count = _length_inputs(defaults, mode=length)
     by_count = length == _CAP_COUNT
     options = _detail_options(defaults, ctx, ranking="適合度順", preference_note=None)
-    if not _generate_button():
-        return None
+    if mood is None or not _genres_selected(options):
+        return _submit(ctx, None, options, missing=None if mood is not None else "雰囲気を選んでください。")
 
-    if mood is None:
-        st.error("雰囲気を選んでください。")
-        return None
-
-    if not _genres_are_valid(options):
-        return None
-
-    return PlaylistRequest(
+    current = PlaylistRequest(
         mood=mood,
         duration_min=None if by_count else duration,
         track_count=count if by_count else None,
@@ -324,6 +342,7 @@ def _mood_conditions(defaults: PlaylistDefaults, ctx: PageContext) -> PlaylistRe
         smooth_order=options.smooth_order,
         seed=options.seed,
     )
+    return _submit(ctx, current, options, missing=None)
 
 
 def _circle_conditions(
@@ -332,7 +351,7 @@ def _circle_conditions(
     candidates: list[Candidate],
     custom_moods: list[CustomMood],
     on_manage: Callable[[int | None], None] | None,
-) -> CircleRequest | None:
+) -> _Conditions:
     centers = _center_options(custom_moods)
     # 削除した自由記述の雰囲気が選択されたまま残らないようにする
     if st.session_state.get(_CENTER_KEY) not in centers:
@@ -341,7 +360,7 @@ def _circle_conditions(
     selected = st.selectbox(
         "円の中心（雰囲気）",
         list(centers),
-        format_func=lambda key: _center_label(centers[key]),
+        format_func=lambda key: center_label(centers[key]),
         key=_CENTER_KEY,
         filter_mode=None,
     )
@@ -376,7 +395,7 @@ def _circle_conditions(
         preference_note=None if cap != _CAP_NONE else "上限を付けたときだけ使います。",
     )
     request = None
-    if center is not None and (options.genre_mode == GenreMode.ALL or options.genres):
+    if center is not None and _genres_selected(options):
         request = CircleRequest(
             mood=center,
             radius=radius,
@@ -403,22 +422,10 @@ def _circle_conditions(
             st.markdown(f"**選ばれる曲: {len(chosen)} 曲・合計 {format_duration(total_duration(chosen))}**")
             mood_map_panel.render(candidates, custom_moods, (request, chosen), selected=center)
 
-    if not _generate_button():
-        return None
-
-    if center is None:
-        st.error("円の中心にする雰囲気を選んでください。")
-        return None
-
-    if not _genres_are_valid(options):
-        return None
-
-    return request
+    return _submit(ctx, request, options, missing="円の中心にする雰囲気を選んでください。" if center is None else None)
 
 
-def _artist_conditions(
-    defaults: PlaylistDefaults, ctx: PageContext, candidates: list[Candidate]
-) -> ArtistRequest | None:
+def _artist_conditions(defaults: PlaylistDefaults, ctx: PageContext, candidates: list[Candidate]) -> _Conditions:
     artists = {summary.name: summary.track_count for summary in list_artists(candidates)}
     # ライブラリの変更で消えたアーティストが選択されたまま残ると、選択欄がエラーになるため外す
     selected_before = st.session_state.get(_ARTISTS_KEY, [])
@@ -449,17 +456,10 @@ def _artist_conditions(
     duration, count = _length_inputs(defaults, mode=length)
     by_count = length == _CAP_COUNT
     options = _detail_options(defaults, ctx, ranking="適合度順", preference_note=None)
-    if not _generate_button():
-        return None
+    if not selected or not _genres_selected(options):
+        return _submit(ctx, None, options, missing=None if selected else "アーティストを 1 つ以上選んでください。")
 
-    if not selected:
-        st.error("アーティストを 1 つ以上選んでください。")
-        return None
-
-    if not _genres_are_valid(options):
-        return None
-
-    return ArtistRequest(
+    current = ArtistRequest(
         artists=tuple(selected),
         mood=mood or Mood.OMAKASE,
         duration_min=None if by_count else duration,
@@ -475,6 +475,7 @@ def _artist_conditions(
         smooth_order=options.smooth_order,
         seed=options.seed,
     )
+    return _submit(ctx, current, options, missing=None)
 
 
 def _center_options(custom_moods: list[CustomMood]) -> dict[str, Mood | CustomMood]:
@@ -484,10 +485,6 @@ def _center_options(custom_moods: list[CustomMood]) -> dict[str, Mood | CustomMo
         options[f"{_CUSTOM_CENTER_PREFIX}{mood.id}"] = mood
 
     return options
-
-
-def _center_label(mood: Mood | CustomMood) -> str:
-    return mood.name if isinstance(mood, CustomMood) else MOOD_LABELS[mood]
 
 
 def _length_inputs(defaults: PlaylistDefaults, *, mode: str | None) -> tuple[int, int]:
@@ -612,19 +609,57 @@ def _detail_options(
     )
 
 
-def _generate_button() -> bool:
-    if _RESULT_KEY in st.session_state:
-        st.caption("生成すると編集中の曲一覧を置き換えます。保存済みのプレイリストは残ります。")
+def _submit(ctx: PageContext, current: Request | None, options: _Options, *, missing: str | None) -> _Conditions:
+    """生成ボタンを表示し、押された場合は入力の不足を確かめる。
 
-    return st.button("プレイリストを生成", type="primary", width="stretch")
+    Args:
+        ctx: 画面の共通情報。
+        current: 入力中の条件。入力が足りず組み立てられない場合は None。
+        options: 詳細設定の値。
+        missing: 雰囲気・アーティストなど必須の入力が足りない場合に表示するエラー。足りていれば None。
+    """
+    _replace_notice(ctx, current)
+    if not st.button("プレイリストを生成", type="primary", width="stretch"):
+        return _Conditions(current, None)
 
+    if missing is not None:
+        st.error(missing)
+        return _Conditions(current, None)
 
-def _genres_are_valid(options: _Options) -> bool:
-    if options.genre_mode != GenreMode.ALL and not options.genres:
+    if not _genres_selected(options):
         st.error("ジャンルを 1 つ以上選んでください。")
-        return False
+        return _Conditions(current, None)
 
-    return True
+    return _Conditions(current, current)
+
+
+def _genres_selected(options: _Options) -> bool:
+    """ジャンルで絞り込む場合に、ジャンルを 1 つ以上選んでいるかどうか。"""
+    return options.genre_mode == GenreMode.ALL or bool(options.genres)
+
+
+def _replace_notice(ctx: PageContext, current: Request | None) -> None:
+    """生成ボタンの上に、生成すると編集中の曲一覧を置き換えることと、未反映の条件があることを示す。"""
+    result: Result | None = st.session_state.get(_RESULT_KEY)
+    if result is None:
+        return
+
+    replaced = "生成すると編集中の曲一覧を置き換えます。保存済みのプレイリストは残ります。"
+    changes = _unapplied_changes(ctx, result, current)
+    if changes is None:
+        st.caption(replaced)
+    else:
+        st.info(f"{_unapplied_message(changes)}{replaced}", icon=":material/sync_problem:")
+
+
+def _unapplied_changes(ctx: PageContext, result: Result, current: Request | None) -> list[str] | None:
+    """入力中の条件のうち、編集中の曲一覧に反映されていない項目。違いがなければ None。"""
+    return unapplied_changes(result.request, _generation_source(ctx), current, ctx.classification_source)
+
+
+def _unapplied_message(changes: list[str]) -> str:
+    detail = f"（{'、'.join(changes)}）" if changes else ""
+    return f"変更した条件はまだ曲一覧に反映されていません{detail}。"
 
 
 def _generate(
@@ -652,32 +687,7 @@ def _generate(
     st.session_state[_SOURCE_KEY] = source
     st.session_state[_OPEN_EDIT_KEY] = True
     close_player()
-    st.session_state["pl_name"] = f"{_playlist_title(request)} {datetime.now():%Y-%m-%d %H:%M}"
-
-
-def _playlist_title(request: Request) -> str:
-    """プレイリストの既定の名前と見出しに使う、条件の短い説明。"""
-    if isinstance(request, CircleRequest):
-        return f"{_center_label(request.mood)}周辺"
-
-    if isinstance(request, ArtistRequest):
-        return _artist_title(request)
-
-    return MOOD_LABELS[request.mood]
-
-
-def _artist_title(request: ArtistRequest) -> str:
-    """アーティストで選ぶ場合の短い説明。3 組以上は先頭の 2 組と残りの数で表す。"""
-    names = list(request.artists)
-    shown = names[:_TITLE_ARTISTS]
-    title = "・".join(shown)
-    if len(names) > len(shown):
-        title += f" ほか {len(names) - len(shown)} 組"
-
-    if request.mood != Mood.OMAKASE:
-        title += f"（{MOOD_LABELS[request.mood]}）"
-
-    return title
+    st.session_state["pl_name"] = f"{playlist_title(request)} {datetime.now():%Y-%m-%d %H:%M}"
 
 
 def _shortfall_notice(
@@ -709,7 +719,7 @@ def _shortfall_notice(
         st.rerun()
 
 
-def _draft_editor(ctx: PageContext, candidates: list[Candidate], result: Result) -> None:
+def _draft_editor(ctx: PageContext, candidates: list[Candidate], result: Result, current: Request | None) -> None:
     draft: list[SelectedTrack] = st.session_state.get(_DRAFT_KEY, [])
     request = result.request
     if isinstance(request, CircleRequest):
@@ -720,8 +730,9 @@ def _draft_editor(ctx: PageContext, candidates: list[Candidate], result: Result)
         score_label = "適合度"
 
     source = _generation_source(ctx)
-    st.subheader(f"{_playlist_title(request)}のプレイリスト")
+    st.subheader(f"{playlist_title(request)}のプレイリスト")
     st.write(f"{len(draft)} 曲・合計 {format_duration(total_duration(draft))}{note}")
+    _generation_conditions(request, source, _unapplied_changes(ctx, result, current))
     if draft:
         remaining = track_list(ctx, draft, request.to_dict(), source)
         if remaining is not None:
@@ -771,6 +782,26 @@ def _draft_editor(ctx: PageContext, candidates: list[Candidate], result: Result)
         on_click=_open_save_tab,
         key="pl-open-save-tab",
     )
+
+
+def _generation_conditions(request: Request, source: ClassificationSource, changes: list[str] | None) -> None:
+    """今の曲一覧を生成した条件と、入力中の条件のうち未反映のものを示す。"""
+    st.caption(f"生成時の条件: {condition_summary(request)}")
+    if changes is not None:
+        st.info(
+            f"{_unapplied_message(changes)}「1. 選曲の条件」の「プレイリストを生成」で反映します"
+            "（並べ替え・追加・除外した内容は置き換わります）。",
+            icon=":material/sync_problem:",
+        )
+
+    with st.popover("生成時の条件をすべて表示", icon=":material/tune:"):
+        lines = [f"{label}: {value}" for label, value in condition_items(request, source)]
+        if isinstance(request, PlaylistRequest) and request.relaxed:
+            lines.append("条件の緩和: あり（適合度の基準を下げて選曲）")
+
+        # アーティスト名などタグ由来の文字列を含むため、Markdown として解釈させない
+        st.text("\n".join(lines))
+        st.caption("保存すると、条件の欄の入力ではなく、この条件と分類結果の種類を記録します。")
 
 
 def _open_save_tab() -> None:

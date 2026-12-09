@@ -208,6 +208,39 @@ def test_playlist_by_circle_previews_and_saves_conditions(demo: sqlite3.Connecti
     assert saved.conditions["duration_min"] is None
 
 
+def test_unapplied_notice_for_circle_conditions(demo: sqlite3.Connection) -> None:
+    save_jev_positions(demo, [(0.6, 0.25), (0.7, 0.25), (0.6, 0.6)])
+    at = run_view("playlist_page")
+    at.radio(key="pl_method").set_value(CreationMethod.CIRCLE).run()
+    at.selectbox(key="pl_center").set_value(Mood.RELAX).run()
+    click(at, "プレイリストを生成")
+    assert not unapplied(at)
+    assert any(
+        c.value == "生成時の条件: マップの円で選ぶ・リラックス周辺・半径 2.5・上限 なし・全ジャンル" for c in at.caption
+    )
+
+    # 上限なしでは使わない意外性・ランダム性は無効になり、seed も選曲に使われない
+    seed = at.number_input(key="pl_seed").value
+    assert isinstance(seed, int)
+    at.number_input(key="pl_seed").set_value(seed + 1).run()
+    assert not unapplied(at)
+
+    at.slider(key="pl_radius").set_value(4.0).run()
+    assert all("（円の大きさ（半径））" in n for n in unapplied(at))
+    assert len(unapplied(at)) == 2
+    at.slider(key="pl_radius").set_value(2.5).run()
+    assert not unapplied(at)
+
+    at.radio(key="pl_cap").set_value("曲数").run()
+    assert all("（上限）" in n for n in unapplied(at))
+    at.radio(key="pl_cap").set_value("なし").run()
+    assert not unapplied(at)
+
+
+def unapplied(at: AppTest) -> list[str]:
+    return [i.value for i in at.info if "変更した条件はまだ曲一覧に反映されていません" in i.value]
+
+
 def test_playlist_by_circle_around_custom_mood(demo: sqlite3.Connection) -> None:
     # 自由記述の雰囲気の位置（0.1, 0.9）の近くに 1 曲、リラックスの位置に 1 曲
     save_jev_positions(demo, [(0.15, 0.9), (0.6, 0.25)])

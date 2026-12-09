@@ -29,6 +29,7 @@ from volumio_playlist_studio.storage.playlists import list_playlists
 from volumio_playlist_studio.storage.tracks import list_tracks, upsert_track
 
 DEFAULTS = PlaylistDefaults()
+UNAPPLIED = "変更した条件はまだ曲一覧に反映されていません"
 
 
 def test_playlist_excludes_children_by_default_and_can_select_only_children(demo: sqlite3.Connection) -> None:
@@ -326,6 +327,118 @@ def test_changing_conditions_does_not_replace_draft(demo: sqlite3.Connection) ->
     assert len(draft_rows(at)) == 3
 
 
+def unapplied_notices(at: AppTest) -> list[str]:
+    """条件が曲一覧に未反映であることの案内（条件の欄と曲を編集するタブの 2 か所）。"""
+    return [i.value for i in at.info if UNAPPLIED in i.value]
+
+
+def generation_summary(at: AppTest) -> str:
+    [caption] = [c.value for c in at.caption if c.value.startswith("生成時の条件: ")]
+    return caption
+
+
+def test_unapplied_notice_appears_for_changed_mood_conditions_and_clears_when_restored(
+    demo: sqlite3.Connection,
+) -> None:
+    at = run_view("playlist_page")
+    at.selectbox(key="pl_mood").set_value(Mood.RELAX).run()
+    at.radio(key="pl_length").set_value("曲数").run()
+    at.number_input(key="pl_count").set_value(5).run()
+    click(at, "プレイリストを生成")
+    assert not unapplied_notices(at)
+    assert generation_summary(at) == "生成時の条件: 雰囲気と長さで選ぶ・リラックス・5 曲・全ジャンル"
+    before = draft_titles(at)
+
+    at.selectbox(key="pl_mood").set_value(Mood.FOCUS).run()
+    at.number_input(key="pl_count").set_value(3).run()
+    notices = unapplied_notices(at)
+    assert len(notices) == 2
+    assert all("（雰囲気、長さ）" in notice for notice in notices)
+    # 条件を変えただけでは曲一覧と、生成時の条件の表示は変わらない
+    assert draft_titles(at) == before
+    assert generation_summary(at) == "生成時の条件: 雰囲気と長さで選ぶ・リラックス・5 曲・全ジャンル"
+
+    at.selectbox(key="pl_mood").set_value(Mood.RELAX).run()
+    at.number_input(key="pl_count").set_value(5).run()
+    assert not unapplied_notices(at)
+
+    # 別の作成方法の入力欄を見てから戻しても、雰囲気・長さの指定は変わらず、案内も出ない
+    at.radio(key="pl_method").set_value(CreationMethod.CIRCLE).run()
+    assert all("作成方法" in n for n in unapplied_notices(at))
+    at.radio(key="pl_method").set_value(CreationMethod.MOOD).run()
+    assert (at.selectbox(key="pl_mood").value, at.radio(key="pl_length").value) == (Mood.RELAX, "曲数")
+    assert not unapplied_notices(at)
+
+
+def test_unused_inputs_and_draft_edits_are_not_reported_as_unapplied(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    at.slider(key="pl_randomness").set_value(0.0).run()
+    click(at, "プレイリストを生成")
+    seed = at.number_input(key="pl_seed").value
+    assert isinstance(seed, int)
+
+    # 曲数・ジャンルを入力してから元の指定方法に戻し、無効になった入力欄にだけ値を残す
+    at.radio(key="pl_length").set_value("曲数").run()
+    at.number_input(key="pl_count").set_value(3).run()
+    assert len(unapplied_notices(at)) == 2
+    at.radio(key="pl_length").set_value("再生時間").run()
+    at.radio(key="pl_genre_mode").set_value(GenreMode.ONLY).run()
+    at.multiselect(key="pl_genres").set_value([Genre.ROCK]).run()
+    at.radio(key="pl_genre_mode").set_value(GenreMode.ALL).run()
+    # ランダム性 0 では seed は選曲に使われない
+    at.number_input(key="pl_seed").set_value(seed + 1).run()
+    assert not unapplied_notices(at)
+
+    # 並べ替え・除外・手動追加・名前の編集は、選曲条件の変更として扱わない
+    click(at, "下へ")
+    click(at, "好みでない")
+    next(s for s in at.selectbox if s.label == "追加する曲").select_index(0).run()
+    click(at, "追加")
+    at.text_input(key="pl_name").input("名前を変えた").run()
+    assert not unapplied_notices(at)
+
+    # ジャンルで絞り込む設定にすると、選んでいたジャンルが選曲に効く
+    at.radio(key="pl_genre_mode").set_value(GenreMode.ONLY).run()
+    assert [n for n in unapplied_notices(at) if "（ジャンル）" in n] == unapplied_notices(at)
+    assert len(unapplied_notices(at)) == 2
+
+
+def test_relaxed_generation_shows_conditions_actually_used(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    at.radio(key="pl_genre_mode").set_value(GenreMode.ONLY).run()
+    at.multiselect(key="pl_genres").set_value([Genre.CLASSICAL]).run()
+    at.slider(key="pl_duration").set_value(180).run()
+    click(at, "プレイリストを生成")
+    click(at, "条件を緩和して再生成")
+
+    # 緩和は入力欄にない操作のため、未反映とは扱わず、生成時の条件として示す
+    assert not unapplied_notices(at)
+    assert generation_summary(at).endswith("・条件を緩和")
+    assert any("条件の緩和: あり" in t.value for t in at.text)
+
+
+def test_save_keeps_generated_conditions_even_when_inputs_are_unapplied(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    at.selectbox(key="pl_mood").set_value(Mood.OMAKASE).run()
+    at.radio(key="pl_length").set_value("曲数").run()
+    at.number_input(key="pl_count").set_value(5).run()
+    click(at, "プレイリストを生成")
+
+    at.number_input(key="pl_count").set_value(3).run()
+    at.selectbox(key="pl_mood").set_value(Mood.RELAX).run()
+    with transaction(demo):
+        settings_store.set_value(demo, settings_store.CLASSIFICATION_SOURCE_KEY, ClassificationSource.RULES.value)
+
+    at.run()
+    assert all("（雰囲気、長さ、分類結果）" in n for n in unapplied_notices(at))
+    click(at, "プレイリストを保存")
+
+    [saved] = list_playlists(demo)
+    assert (saved.conditions["mood"], saved.conditions["track_count"]) == ("omakase", 5)
+    assert saved.classification_source == ClassificationSource.JEV_THEN_RULES.value
+    assert len(saved.entries) == 5
+
+
 def test_playlist_by_artist_generates_and_saves_conditions(demo: sqlite3.Connection) -> None:
     at = run_view("playlist_page")
     at.radio(key="pl_method").set_value(CreationMethod.ARTIST).run()
@@ -358,6 +471,38 @@ def test_playlist_by_artist_generates_and_saves_conditions(demo: sqlite3.Connect
     assert saved.conditions["artists"] == ["Example Jazz Trio", "テスト・ポップス"]
     assert saved.conditions["mood"] == "omakase"
     assert saved.conditions["track_count"] == 20
+
+
+def test_unapplied_notice_for_artist_conditions(demo: sqlite3.Connection) -> None:
+    at = run_view("playlist_page")
+    at.radio(key="pl_method").set_value(CreationMethod.ARTIST).run()
+    artists = at.multiselect(key="pl_artist_names")
+    artists.set_value(["Example Jazz Trio", "テスト・ポップス"]).run()
+    click(at, "プレイリストを生成")
+    assert not unapplied_notices(at)
+    assert generation_summary(at).startswith("生成時の条件: アーティストで選ぶ・Example Jazz Trio・テスト・ポップス・")
+
+    # 選んだ順序だけの違いは選ばれる曲に影響しない
+    at.multiselect(key="pl_artist_names").set_value(["テスト・ポップス", "Example Jazz Trio"]).run()
+    assert not unapplied_notices(at)
+
+    at.multiselect(key="pl_artist_names").set_value(["Example Jazz Trio", "Demo Quiet Piano"]).run()
+    assert all("（アーティスト）" in n for n in unapplied_notices(at))
+    assert len(unapplied_notices(at)) == 2
+
+    # アーティストを選んでいない間は、生成できる条件がないため項目を挙げずに案内する
+    at.multiselect(key="pl_artist_names").set_value([]).run()
+    assert len(unapplied_notices(at)) == 2
+    assert all(f"{UNAPPLIED}。" in n for n in unapplied_notices(at))
+
+    at.multiselect(key="pl_artist_names").set_value(["Example Jazz Trio", "テスト・ポップス"]).run()
+    assert not unapplied_notices(at)
+
+    # 作成方法を切り替えると、未反映として案内し、戻すと消える
+    at.radio(key="pl_method").set_value(CreationMethod.MOOD).run()
+    assert all("作成方法" in n for n in unapplied_notices(at))
+    at.radio(key="pl_method").set_value(CreationMethod.ARTIST).run()
+    assert not unapplied_notices(at)
 
 
 def test_playlist_by_artist_with_mood_shows_mood_in_title(demo: sqlite3.Connection) -> None:
