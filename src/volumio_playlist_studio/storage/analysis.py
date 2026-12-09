@@ -162,6 +162,14 @@ def failed_track_ids(conn: sqlite3.Connection, library_root: str, analysis_versi
     return {row["id"] for row in rows}
 
 
+def resolve_errors(conn: sqlite3.Connection, track_id: int, stage: str) -> None:
+    """楽曲の、指定した段階の未解決のエラーを解決済みにする。"""
+    conn.execute(
+        "UPDATE analysis_errors SET resolved = 1 WHERE track_id = ? AND stage = ? AND resolved = 0",
+        (track_id, stage),
+    )
+
+
 def list_errors(conn: sqlite3.Connection, library_root: str, *, limit: int = 200) -> list[AnalysisError]:
     """未解決の解析エラーを新しい順に返す。"""
     rows = conn.execute(

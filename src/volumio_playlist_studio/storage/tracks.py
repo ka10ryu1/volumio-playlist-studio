@@ -3,6 +3,7 @@
 import sqlite3
 from dataclasses import dataclass
 
+from volumio_playlist_studio.config import TAG_READ_VERSION
 from volumio_playlist_studio.models import TitleSource, Track, TrackMetadata
 from volumio_playlist_studio.storage.database import utc_now
 
@@ -29,6 +30,10 @@ class TrackSnapshot:
     file_size: int
     mtime_ns: int
     status: str
+    # タグを読んだときの読み取り方法のバージョン（`config.TAG_READ_VERSION`）
+    tag_read_version: str
+    # 前回タグを読めなかったか
+    has_tag_error: bool
 
 
 def row_to_track(row: sqlite3.Row) -> Track:
@@ -55,6 +60,7 @@ def row_to_track(row: sqlite3.Row) -> Track:
         quick_hash=row["quick_hash"],
         status=row["status"],
         tag_error=row["tag_error"],
+        disc_number=row["disc_number"],
     )
 
 
@@ -76,31 +82,36 @@ def _metadata_values(meta: TrackMetadata) -> tuple[object, ...]:
         None if meta.title_source is None else meta.title_source.value,
         int(meta.tags_repaired),
         meta.quick_hash,
+        meta.disc_number,
     )
 
 
 def upsert_track(conn: sqlite3.Connection, library_root: str, meta: TrackMetadata, tag_error: str | None) -> int:
-    """楽曲を登録または更新し、ID を返す。消えていた楽曲が戻った場合は有効に戻す。"""
+    """楽曲を登録または更新し、ID を返す。消えていた楽曲が戻った場合は有効に戻す。
+
+    タグの読み取り方法のバージョンには、現在の `TAG_READ_VERSION` を記録する。
+    """
     now = utc_now()
     row = conn.execute(
         """
         INSERT INTO tracks (
             library_root, rel_path, title, artist, album, genre, year, track_number, duration_sec, bitrate,
             sample_rate, channels, codec, file_size, mtime_ns, title_source, tags_repaired, quick_hash,
-            status, tag_error, first_seen_at, updated_at
+            disc_number, status, tag_error, tag_read_version, first_seen_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
         ON CONFLICT (library_root, rel_path) DO UPDATE SET
             title = excluded.title, artist = excluded.artist, album = excluded.album, genre = excluded.genre,
             year = excluded.year, track_number = excluded.track_number, duration_sec = excluded.duration_sec,
             bitrate = excluded.bitrate, sample_rate = excluded.sample_rate, channels = excluded.channels,
             codec = excluded.codec, file_size = excluded.file_size, mtime_ns = excluded.mtime_ns,
             title_source = excluded.title_source, tags_repaired = excluded.tags_repaired,
-            quick_hash = excluded.quick_hash, status = 'active', tag_error = excluded.tag_error,
+            quick_hash = excluded.quick_hash, disc_number = excluded.disc_number, status = 'active',
+            tag_error = excluded.tag_error, tag_read_version = excluded.tag_read_version,
             updated_at = excluded.updated_at
         RETURNING id
         """,
-        (library_root, meta.rel_path, *_metadata_values(meta), tag_error, now, now),
+        (library_root, meta.rel_path, *_metadata_values(meta), tag_error, TAG_READ_VERSION, now, now),
     ).fetchone()
     return int(row["id"])
 
@@ -108,10 +119,23 @@ def upsert_track(conn: sqlite3.Connection, library_root: str, meta: TrackMetadat
 def load_snapshots(conn: sqlite3.Connection, library_root: str) -> dict[str, TrackSnapshot]:
     """ライブラリに登録済みの楽曲を、相対パスをキーにして返す。"""
     rows = conn.execute(
-        "SELECT id, rel_path, file_size, mtime_ns, status FROM tracks WHERE library_root = ?",
+        """
+        SELECT id, rel_path, file_size, mtime_ns, status, tag_read_version, tag_error FROM tracks
+        WHERE library_root = ?
+        """,
         (library_root,),
     ).fetchall()
-    return {row["rel_path"]: TrackSnapshot(row["id"], row["file_size"], row["mtime_ns"], row["status"]) for row in rows}
+    return {
+        row["rel_path"]: TrackSnapshot(
+            row["id"],
+            row["file_size"],
+            row["mtime_ns"],
+            row["status"],
+            row["tag_read_version"],
+            row["tag_error"] is not None,
+        )
+        for row in rows
+    }
 
 
 def mark_missing(conn: sqlite3.Connection, track_ids: list[int]) -> None:

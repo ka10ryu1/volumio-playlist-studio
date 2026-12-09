@@ -84,6 +84,7 @@ def test_read_metadata_with_tags(tmp_path: Path, write_audio: AudioWriter) -> No
             "genre": "ジャズ",
             "date": "2003-05-01",
             "tracknumber": "3/12",
+            "discnumber": "2/3",
         },
     )
 
@@ -97,7 +98,7 @@ def test_read_metadata_with_tags(tmp_path: Path, write_audio: AudioWriter) -> No
         "テストアルバム",
         "ジャズ",
     )
-    assert (meta.year, meta.track_number) == (2003, 3)
+    assert (meta.year, meta.track_number, meta.disc_number) == (2003, 3, 2)
     assert meta.title_source == TitleSource.TAG
     assert meta.duration_sec == pytest.approx(3.0, abs=0.01)
     assert meta.sample_rate == 22050
@@ -117,7 +118,23 @@ def test_read_metadata_without_tags_uses_filename_and_leaves_unknowns_empty(
     assert meta.title == "名無しの曲"
     assert meta.title_source == TitleSource.FILENAME
     # ファイル名からアーティストやジャンルを推測しない
-    assert (meta.artist, meta.album, meta.genre, meta.year, meta.track_number) == (None, None, None, None, None)
+    assert (meta.artist, meta.album, meta.genre, meta.year, meta.track_number, meta.disc_number) == (
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+
+
+@pytest.mark.parametrize(("value", "expected"), [("1", 1), (" 02 ", 2), ("3/4", 3), ("Disc A", None), ("", None)])
+def test_read_metadata_reads_disc_number(
+    tmp_path: Path, write_audio: AudioWriter, value: str, expected: int | None
+) -> None:
+    path = write_audio(tmp_path / "01 曲.flac", sine(1.0), {"title": "曲", "discnumber": value})
+
+    assert read_metadata(path, "01 曲.flac").metadata.disc_number == expected
 
 
 def test_read_metadata_repairs_garbled_id3_tags(tmp_path: Path) -> None:

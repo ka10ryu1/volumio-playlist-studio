@@ -1,6 +1,10 @@
 """音楽フォルダを再帰的にスキャンし、楽曲メタデータを DB に登録する。
 
-ファイルサイズと更新日時が前回と同じファイルはタグを読み直さない（差分スキャン）。
+ファイルサイズと更新日時が前回と同じファイルはタグを読み直さない（差分スキャン）。ただし、タグの読み取り方法
+（`TAG_READ_VERSION`）が前回と違う曲は、ファイルが変わっていなくても読み直す（読む項目を増やしたときに既存の曲にも
+反映するため）。読み直した曲は「更新」として数える。読み直しで前回は読めていたタグが読めなかった場合は、
+NAS の一時的な障害などで正常なタグを失わないよう、既存の値とバージョンを残してエラーとして数え、
+次のスキャンで再試行する。
 見つからなくなったファイルは削除せず `missing` にし、評価データを残す。
 """
 
@@ -11,11 +15,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from volumio_playlist_studio.config import SUPPORTED_EXTENSIONS
+from volumio_playlist_studio.config import SUPPORTED_EXTENSIONS, TAG_READ_VERSION
 from volumio_playlist_studio.jobs import JobControl
 from volumio_playlist_studio.library_paths import redact_paths, to_library_relative_path
 from volumio_playlist_studio.storage import tracks as track_store
-from volumio_playlist_studio.storage.analysis import ErrorRecord, record_error
+from volumio_playlist_studio.storage.analysis import ErrorRecord, record_error, resolve_errors
 from volumio_playlist_studio.storage.database import transaction, utc_now
 from volumio_playlist_studio.tags import read_metadata
 
@@ -177,12 +181,16 @@ def _scan_file(
 
     try:
         stat = path.stat()
-        if (
-            snapshot is not None
+        # ファイルが変わっていない登録済みの曲。タグの読み取り方法が変わった場合だけ読み直す
+        same_file = (
+            snapshot
+            if snapshot is not None
             and snapshot.status == "active"
             and snapshot.file_size == stat.st_size
             and snapshot.mtime_ns == stat.st_mtime_ns
-        ):
+            else None
+        )
+        if same_file is not None and same_file.tag_read_version == TAG_READ_VERSION:
             counters.unchanged += 1
             return
 
@@ -196,11 +204,22 @@ def _scan_file(
         logger.warning("scan file failed: path=%s error=%s", rel_path, type(exc).__name__)
         return
 
+    if result.error is not None and same_file is not None and not same_file.has_tag_error:
+        # 前回は読めていたタグが読めない。ファイルは変わっていないため一時的な障害とみなし、既存のタグと
+        # 読み取り方法のバージョンを残して、次のスキャンで再試行する
+        counters.errors += 1
+        record_error(conn, same_file.id, ErrorRecord("tags", "TagReadError", result.error, None))
+        logger.warning("tag reread failed, keeping previous tags: path=%s", rel_path)
+        return
+
     track_id = track_store.upsert_track(conn, root.as_posix(), result.metadata, result.error)
     if result.error is not None:
         counters.errors += 1
         record_error(conn, track_id, ErrorRecord("tags", "TagReadError", result.error, None))
         logger.warning("tag read failed: path=%s", rel_path)
+    elif same_file is not None:
+        # 読み直せたら、それまでの読み直しの失敗を解決済みにする
+        resolve_errors(conn, track_id, "tags")
 
     if snapshot is None:
         counters.added += 1
