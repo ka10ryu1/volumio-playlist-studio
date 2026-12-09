@@ -19,7 +19,8 @@ from volumio_playlist_studio.gui.views.playlist_conditions import (
 )
 from volumio_playlist_studio.models import ClassificationSource, Genre, Mood
 from volumio_playlist_studio.mood_map import CircleRequest
-from volumio_playlist_studio.playlist import Candidate, ChildrenMode, GenreMode, PlaylistRequest, generate_playlist
+from volumio_playlist_studio.playlist import Candidate, ChildrenMode, GenreMode, PlaylistRequest
+from volumio_playlist_studio.playlist_selection import generate_playlist
 
 DEFAULTS = PlaylistDefaults()
 SOURCE = ClassificationSource.JEV_THEN_RULES

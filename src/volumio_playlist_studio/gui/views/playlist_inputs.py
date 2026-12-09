@@ -59,9 +59,9 @@ from volumio_playlist_studio.playlist import (
     CreationMethod,
     GenreMode,
     PlaylistRequest,
-    eligible_candidates,
     total_duration,
 )
+from volumio_playlist_studio.playlist_selection import eligible_candidates
 
 _METHOD_KEY = "pl_method"
 _MOOD_KEY = "pl_mood"

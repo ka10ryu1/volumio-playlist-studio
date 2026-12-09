@@ -189,7 +189,7 @@ def _effective(request: Request) -> Request:
     if request.genre_mode == GenreMode.ALL:
         request = replace(request, genres=())
     elif request.genre_mode != GenreMode.MIX:
-        # ジャンルの順序は、混ぜる場合に交互に取り出す順としてだけ使う（`playlist.ranked_order`）
+        # ジャンルの順序は、混ぜる場合に交互に取り出す順としてだけ使う（`playlist_selection.ranked_order`）
         request = replace(request, genres=tuple(sorted(set(request.genres))))
 
     if request.era is not None:
