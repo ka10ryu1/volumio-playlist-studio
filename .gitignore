@@ -151,6 +151,9 @@ activemq-data/
 
 # Environments
 .env
+# 復元時に残す .env.restored（API キーなどを含む）や .env の一時ファイル。雛形の .env.example だけは管理する
+.env.*
+!.env.example
 .envrc
 .venv
 env/
