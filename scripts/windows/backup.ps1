@@ -52,8 +52,8 @@ try {
         Write-Host "ZIP を保存するフォルダを選んでください。"
         $OutputDir = Select-OutputFolder
         if (-not $OutputDir) {
-            Write-Host "中止しました。"
-            Finish 0
+            Write-Host "中止しました。" -ForegroundColor Yellow
+            Finish 3
         }
     }
 
@@ -67,8 +67,8 @@ try {
     & $venvPython @backupArgs
     $backupExit = $LASTEXITCODE
     $ErrorActionPreference = "Stop"
-    # 確認で中止を選んだ場合（終了コード 3）は失敗として扱わない
-    if ($backupExit -eq 3) { Finish 0 }
+    # 確認で中止を選んだ場合（終了コード 3）は失敗として扱わず、何も変更していないことを終了コード 3 で伝える
+    if ($backupExit -eq 3) { Finish 3 }
     if ($backupExit -ne 0) {
         Fail "バックアップに失敗しました（終了コード $backupExit）。上のメッセージを確認してください。"
     }

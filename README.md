@@ -224,7 +224,7 @@ ZIP の保存先には、ローカルのフォルダや USB メモリのほか�
 .\restore.cmd -ZipPath D:\backup\volumio-playlist-studio-backup-20261220-120000.zip -Yes -Overwrite
 ```
 
-`-Yes` は確認だけを省略し、ZIP の検査やアプリの停止の確認などは省略しません。既存のデータを置き換えるには `-Overwrite`、`.env` を含めるには `-IncludeEnv` を指定します。`-NoPause` を付けると、終了時に Enter キーを待ちません。
+`-Yes` は確認だけを省略し、ZIP の検査やアプリの停止の確認などは省略しません。既存のデータを置き換えるには `-Overwrite`、`.env` を含めるには `-IncludeEnv` を指定します。`-NoPause` を付けると、終了時に Enter キーを待ちません。終了コードは、完了が 0、中止（何も変更していない）が 3、失敗がそれ以外です。
 
 WSL・Linux では次のように実行します。
 

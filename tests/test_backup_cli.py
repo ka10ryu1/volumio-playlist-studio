@@ -295,6 +295,17 @@ def test_windows_scripts_call_backup_module(script_name: str, module_args: str, 
         assert flag in script
 
     assert "System.Windows.Forms" in script
-    # 確認で中止したときは失敗として扱わない
-    assert f"-eq {cli.CANCELLED_EXIT_CODE}) {{ Finish 0 }}" in script
+    # 確認やダイアログで中止したときは失敗として扱わず、何も変更していないことを終了コードで伝える
+    assert f"-eq {cli.CANCELLED_EXIT_CODE}) {{ Finish {cli.CANCELLED_EXIT_CODE} }}" in script
+    assert script.count(f"Finish {cli.CANCELLED_EXIT_CODE}") == 2
     assert "uv run" not in script
+
+
+@pytest.mark.parametrize("launcher_name", ["backup.cmd", "restore.cmd"])
+def test_windows_launcher_passes_exit_code_without_second_pause(launcher_name: str) -> None:
+    text = (ROOT / launcher_name).read_text(encoding="ascii")
+
+    # 中止（終了コード 3）を失敗と区別できるよう、.ps1 の終了コードをそのまま返す
+    assert text.rstrip().splitlines()[-1] == "exit /b %errorlevel%"
+    # Enter キーの待機は .ps1 の 1 回だけにする（失敗時に 2 回待たせない）
+    assert not [line for line in text.splitlines() if line.strip().lower() == "pause"]

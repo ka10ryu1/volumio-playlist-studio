@@ -52,8 +52,8 @@ try {
         Write-Host "復元するバックアップの ZIP を選んでください。"
         $ZipPath = Select-BackupZip
         if (-not $ZipPath) {
-            Write-Host "中止しました。"
-            Finish 0
+            Write-Host "中止しました。" -ForegroundColor Yellow
+            Finish 3
         }
     }
 
@@ -66,8 +66,8 @@ try {
     & $venvPython @restoreArgs
     $restoreExit = $LASTEXITCODE
     $ErrorActionPreference = "Stop"
-    # 確認で中止を選んだ場合（終了コード 3）は失敗として扱わない
-    if ($restoreExit -eq 3) { Finish 0 }
+    # 確認で中止を選んだ場合（終了コード 3）は失敗として扱わず、何も変更していないことを終了コード 3 で伝える
+    if ($restoreExit -eq 3) { Finish 3 }
     if ($restoreExit -ne 0) {
         Fail "復元に失敗しました（終了コード $restoreExit）。上のメッセージを確認してください。"
     }
