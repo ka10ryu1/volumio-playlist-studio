@@ -3,6 +3,7 @@
 値は架空のもの。画面に表示するのはキー名だけで、値を出さないことも確かめる。
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 from test_backup import backup, make_app, make_database, restore
 
+from volumio_playlist_studio import config
 from volumio_playlist_studio.backup.common import AppEnvironment, BackupError, atomic_write, parse_env
 from volumio_playlist_studio.backup.env_file import EnvAction, plan_env_restore, report_env_plan
 
@@ -261,6 +263,29 @@ def test_app_environment_reads_env_with_bom(tmp_path: Path) -> None:
     # 環境変数が空でも設定されていれば .env より優先される（アプリの起動時と同じ）
     assert app.config().data_dir != custom
     assert AppEnvironment(app.project_root, {}).config().data_dir == custom
+
+
+def test_app_environment_interpolates_like_application_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app: AppEnvironment = make_app(tmp_path, "app")
+    old_base = tmp_path / "old"
+    actual_base = tmp_path / "actual"
+    app.env_path.write_text(f"BASE={old_base}\nVPS_DATA_DIR=${{BASE}}/data\n", encoding="utf-8")
+    environ = {"BASE": str(actual_base)}
+
+    # .env の中で参照する変数が環境変数にもあれば、アプリの起動時（load_dotenv(override=False)）と同じく環境変数を使う
+    assert AppEnvironment(app.project_root, environ).config().data_dir == actual_base / "data"
+
+    # 実際のアプリの起動処理で読み込んだ結果とも一致する
+    # load_dotenv が書き込む環境変数も、テストの後に元に戻るよう monkeypatch に記録させる
+    for key in [key for key in os.environ if key.startswith("VPS_")] + [config.DATA_DIR_ENV]:
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("BASE", str(actual_base))
+    config.load_env_file(app.env_path)
+    assert config.load_app_config().data_dir == actual_base / "data"
+
+    # 環境変数になければ、.env の前の行の値で展開する
+    assert AppEnvironment(app.project_root, {}).config().data_dir == old_base / "data"
 
 
 def test_reports_values_that_cannot_be_imported(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

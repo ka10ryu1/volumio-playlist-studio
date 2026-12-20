@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import dotenv_values
+from dotenv.variables import parse_variables
 
 from volumio_playlist_studio.config import ENV_FILENAME, AppConfig, load_app_config
 
@@ -67,13 +68,33 @@ class AppEnvironment:
         if env_text is None:
             env_text = self.env_path.read_text(encoding="utf-8-sig") if self.env_path.is_file() else ""
 
-        values = {key: value for key, value in parse_env(env_text, interpolate=True).items() if value is not None}
+        values = {
+            key: value for key, value in _interpolate(parse_env(env_text), self.environ).items() if value is not None
+        }
         return load_app_config({**values, **self.environ})
 
 
-def parse_env(text: str, *, interpolate: bool = False) -> dict[str, str | None]:
-    """.env の内容をキーと値に分ける（python-dotenv と同じ解釈）。"""
-    return dotenv_values(stream=io.StringIO(text), interpolate=interpolate)
+def parse_env(text: str) -> dict[str, str | None]:
+    """.env の内容をキーと値に分ける（python-dotenv と同じ解釈。`${...}` は展開しない）。"""
+    return dotenv_values(stream=io.StringIO(text), interpolate=False)
+
+
+def _interpolate(values: Mapping[str, str | None], environ: Mapping[str, str]) -> dict[str, str | None]:
+    """.env の値の `${...}` を、アプリの起動時と同じ優先順位で展開する。
+
+    アプリは `load_dotenv(override=False)` で読み込むため、参照先は環境変数を .env の前の行の値より
+    優先する。`dotenv_values()` の展開は .env の値を優先する（override=True 固定）ため使わない。
+    """
+    resolved: dict[str, str | None] = {}
+    for key, value in values.items():
+        if value is None:
+            resolved[key] = None
+            continue
+
+        scope: dict[str, str | None] = {**resolved, **environ}
+        resolved[key] = "".join(atom.resolve(scope) for atom in parse_variables(value))
+
+    return resolved
 
 
 @dataclass(frozen=True)
