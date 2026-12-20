@@ -319,7 +319,15 @@ def test_streamlit_exit_code_is_returned_while_watching_stop_request(tmp_path: P
     assert not process.terminated
 
 
-@pytest.mark.parametrize(("launcher_name", "script_name"), [("setup.cmd", "setup.ps1"), ("start.cmd", "start.ps1")])
+@pytest.mark.parametrize(
+    ("launcher_name", "script_name"),
+    [
+        ("setup.cmd", "setup.ps1"),
+        ("start.cmd", "start.ps1"),
+        ("backup.cmd", "backup.ps1"),
+        ("restore.cmd", "restore.ps1"),
+    ],
+)
 def test_windows_launcher_calls_internal_powershell(launcher_name: str, script_name: str) -> None:
     command = (ROOT / launcher_name).read_bytes()
     script = (ROOT / "scripts" / "windows" / script_name).read_bytes()
