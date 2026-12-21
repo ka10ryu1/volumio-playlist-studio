@@ -29,6 +29,7 @@ Raspberry Pi 上の Volumio に保存した音楽を PC から SMB 共有経由�
 | Essentia | 未導入（比較できる設計のみ。[docs/architecture.md](docs/architecture.md)） |
 | Windows でのダブルクリック起動（`setup.cmd` / `start.cmd`） | 実装済み（Windows 上でセットアップ・起動・スキャン・解析まで確認） |
 | スマホからの LAN 接続（PIN 認証） | 実装済み。**実機のスマホからの接続は未確認**（ロジックと画面はテストで確認） |
+| PC の引っ越し・復旧用のバックアップ／復元（`backup.cmd` / `restore.cmd`） | 実装済み。**Windows 実機では未確認**（処理の本体はテストで確認） |
 
 ## 必要な環境
 
@@ -178,6 +179,61 @@ iPhone の Safari などから、自宅 Wi-Fi 経由で画面を開けます。W
 ## データの保存場所
 
 解析結果・評価・プレイリストはプロジェクト直下の `data\studio.sqlite3`、ログは `data\logs\app.log` に保存します（`.env` の `VPS_DATA_DIR` で変更可能）。どちらも Git 管理対象外です。スキーマを更新するときは、既存の DB を `studio.sqlite3.bak-v<バージョン>` にバックアップしてから移行します。
+
+別の PC に移すときや、PC の故障に備えるときは、次の [PC の引っ越し・復旧](#pc-の引っ越し復旧バックアップと復元) の手順で ZIP にバックアップします。
+
+## PC の引っ越し・復旧（バックアップと復元）
+
+解析結果・評価・Jev の判定・プレイリスト・アプリの設定（`data\studio.sqlite3`）を 1 つの ZIP にまとめ、別の PC（Windows 10 から Windows 11 への引っ越しや、故障後の再セットアップなど）で復元できます。ソースコードと依存パッケージは GitHub と `setup.cmd` で用意し直すため、ZIP には含めません。音楽ファイル本体と Volumio 上のデータも含めません。
+
+### 手順
+
+1. **旧 PC**: アプリを終了してから（「Volumio Playlist Studio」のウィンドウで `Ctrl+C`）、**`backup.cmd` をダブルクリック** し、ZIP を保存するフォルダ（アプリのフォルダの外）を選びます。`.env` を含めるかを聞かれます（既定は含めません。[`.env` の扱い](#env-の扱い)）。`volumio-playlist-studio-backup-YYYYMMDD-HHMMSS.zip` が作られます
+2. ZIP を USB メモリや NAS の共有フォルダなどで新 PC に移します
+3. **新 PC**: [セットアップ（Windows）](#セットアップwindows) と同じく、リポジトリを `git clone` で取得し、`setup.cmd` を実行します
+4. **新 PC**: **`restore.cmd` をダブルクリック** し、ZIP を選びます。表示された内容（作成日時、データのバージョン、音楽フォルダ）を確かめて `y` を入力します
+5. **新 PC**: `start.cmd` で起動し、データが表示されることを確かめます。音楽フォルダは、復元時に表示された旧 PC と **同じ表記** で指定します（次の注意点）
+
+### 注意点
+
+- **音楽フォルダは旧 PC と同じ表記で指定する**: 解析結果・評価・Jev の判定は、音楽フォルダのパスの文字列と結び付いています。1 文字でも違うと（例: `Z:\Music` と `\\nas\music`）別のライブラリとして扱われ、全曲が再解析になり、これまでのデータは画面に表示されません。ネットワークドライブの割り当て（`Z:` など）を使っていた場合は、新 PC でも同じドライブ文字で割り当ててください。パスを書き換える機能はありません
+- **ZIP は暗号化されません**: 解析結果・評価・音楽フォルダのパス（`.env` を含めた場合は API キーも）が入っています。他人に渡したり公開したりせず、安全な場所に保管してください。ZIP はアプリのフォルダの中には保存できません（Git に混入しないように）。ハッシュでファイルの破損は確かめますが、作成者までは確かめられないため、自分で作って保管した ZIP だけを復元してください
+- **起動中のバックアップ**: アプリの起動中でもバックアップできますが、その後の変更は ZIP に含まれません。引っ越しの直前は、アプリを終了してから取ってください
+- **復元はアプリを終了してから**: 起動中のアプリがあると、復元は中断します。既存のデータがある場合は、確認のうえデータの保存先（既定は `data`）の `before-restore-YYYYMMDD-HHMMSS` フォルダに退避してから置き換えます。問題がなければ、退避したフォルダは削除できます
+- **アプリのバージョン**: 新しいアプリで作った ZIP は、古いアプリには復元できません。`git pull` の後に `setup.cmd` を実行してアプリを更新してから復元してください。古いアプリで作った ZIP は、復元後の初回起動で自動的に新しい形式に更新します。旧 PC と新 PC でアプリのコミットが違う場合は、警告を表示します（データの形式が合えば復元できます）
+- **新 PC で確認すること**: 音楽フォルダ（SMB 共有）を開けること、Volumio の接続先、LAN の IP アドレスの設定（[スマホから開く](#スマホから開く自宅-lan任意)）。設定画面から保存した Volumio の接続先は、DB と一緒に引き継がれます（`.env` や環境変数に値がある場合はそちらが優先されます）
+- マイグレーション前の DB のバックアップ（`studio.sqlite3.bak-v*`）は既定では含めません。含める場合は PowerShell で `.\backup.cmd -IncludeDbBackups` を実行します
+- バックアップと復元は同時に実行できません。途中でウィンドウを閉じた後に「別のバックアップまたは復元を実行中です」と表示される場合は、表示されたファイル（`backup-restore.lock`）を削除してから再実行してください
+
+### `.env` の扱い
+
+- 既定では ZIP に含めません。含めない場合は、新 PC で `setup.cmd` の後に `.env` の `TYPESAFE_API_KEY` などを設定し直します（[セットアップ](#セットアップwindows) の手順 3）
+- 含めた場合、新 PC の `.env` が未作成、または `setup.cmd` が作ったままの未編集なら、`TYPESAFE_API_KEY`・`VOLUMIO_HOST`・`VPS_LAN`・`VPS_PORT` の値だけを取り込みます（コメントなどは新 PC の `.env.example` のまま）。`VPS_DATA_DIR` と `VPS_LAN_ADDRESS` は PC ごとの設定のため取り込みません。`VOLUMIO_HOST` と `VPS_LAN` は新 PC でも正しいか確認してください
+- 新 PC の `.env` を編集済みの場合は変更せず、ZIP 内の `.env` を `.env.restored` として残します（既にあれば `.env.restored-2` など）。`.env.example` にない設定や、引用符などを含み自動で取り込めない値があった場合も残します。必要な設定を手で `.env` に移し、API キーを含むため移したら削除してください（`.env.restored` は Git 管理対象外です）
+- 画面に表示するのは設定の名前だけで、値は表示しません。環境変数が設定されている場合は、`.env` より環境変数が優先されます
+
+### NAS の利用（任意）
+
+ZIP の保存先には、ローカルのフォルダや USB メモリのほか、NAS の共有フォルダ（例: `\\nas\backup`）も選べます。NAS がなくてもローカルに保存できます。NAS は ZIP の保管場所・引っ越しの経由先としてだけ使い、復元後は新 PC のローカルディスク上の DB を使います（DB を NAS に置いて複数の PC から使うことはできません）。
+
+### コマンドで実行する場合
+
+```powershell
+.\backup.cmd -OutputDir D:\backup -Yes        # 確認を省略する（.env は含めない）
+.\backup.cmd -OutputDir D:\backup -IncludeEnv # .env も含める
+.\restore.cmd -ZipPath D:\backup\volumio-playlist-studio-backup-20261220-120000.zip -Yes -Overwrite
+```
+
+`-Yes` は確認だけを省略し、ZIP の検査やアプリの停止の確認などは省略しません。既存のデータを置き換えるには `-Overwrite`、`.env` を含めるには `-IncludeEnv` を指定します。`-NoPause` を付けると、終了時に Enter キーを待ちません。終了コードは、完了が 0、中止（何も変更していない）が 3、失敗がそれ以外です。
+
+WSL・Linux では次のように実行します。
+
+```bash
+uv run python -m volumio_playlist_studio.backup create --output ~/backup
+uv run python -m volumio_playlist_studio.backup restore ~/backup/volumio-playlist-studio-backup-20261220-120000.zip
+```
+
+WSL・Linux では、アプリが DB を開いていても退避（rename）が成功するため、アプリの停止をポートの応答でしか確かめられず、Windows と同じ安全性は保証しません（参考: [SQLite: How To Corrupt An SQLite Database File](https://www.sqlite.org/howtocorrupt.html#unlinking_or_renaming_a_database_file_while_in_use)）。復元の前にアプリを必ず終了してください。
 
 ## 開発
 
