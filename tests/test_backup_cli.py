@@ -295,6 +295,8 @@ def test_windows_scripts_call_backup_module(script_name: str, module_args: str, 
         assert flag in script
 
     assert "System.Windows.Forms" in script
+    # Python の UTF-8 の出力を、パイプやファイルに出しても化けないように読む
+    assert "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8" in script
     # 確認やダイアログで中止したときは失敗として扱わず、何も変更していないことを終了コードで伝える
     assert f"-eq {cli.CANCELLED_EXIT_CODE}) {{ Finish {cli.CANCELLED_EXIT_CODE} }}" in script
     assert script.count(f"Finish {cli.CANCELLED_EXIT_CODE}") == 2

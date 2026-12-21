@@ -58,6 +58,9 @@ try {
     }
 
     $env:PYTHONUTF8 = "1"
+    # Python は UTF-8 で出力する。PowerShell 5.1 は外部コマンドの出力をコンソールのコードページで読むため、
+    # パイプやファイルに出力したときに化けないよう UTF-8 として読ませる
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     $backupArgs = @("-m", "volumio_playlist_studio.backup", "create", "--output", $OutputDir)
     if ($IncludeEnv) { $backupArgs += "--include-env" }
     if ($IncludeDbBackups) { $backupArgs += "--include-db-backups" }
