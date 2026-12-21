@@ -335,7 +335,7 @@ def test_restore_places_db_backups_and_evacuates_same_name(
 
 
 def test_restore_with_existing_data_requires_explicit_overwrite(
-    old_app: AppEnvironment, new_app: AppEnvironment, tmp_path: Path
+    old_app: AppEnvironment, new_app: AppEnvironment, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     zip_path = backup(old_app, tmp_path / "out")
     existing = new_app.config().database_path
@@ -347,11 +347,17 @@ def test_restore_with_existing_data_requires_explicit_overwrite(
 
     assert existing.read_bytes() == before
 
+    capsys.readouterr()
     with pytest.raises(BackupCancelledError):
         restore(new_app, zip_path, confirm=refuse)
 
     assert existing.read_bytes() == before
     assert not (existing.parent / LOCK_FILENAME).exists()
+    # 確認の前の表示は、置き換えが決まったようには読めない（断った場合は何も退避しない）
+    out = capsys.readouterr().out
+    assert "置き換える場合は、既存のデータを before-restore-<日時> フォルダに退避します" in out
+    assert "退避してから置き換えます" not in out
+    assert not list(existing.parent.glob("before-restore-*"))
 
 
 def test_restore_evacuates_existing_db_with_wal_and_shm(

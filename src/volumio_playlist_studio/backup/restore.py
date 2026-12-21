@@ -366,7 +366,9 @@ def _show_summary(zip_path: Path, prepared: _Prepared, git: GitState, db_path: P
     say(f"復元先: {db_path}")
     existing = _existing_files(db_path)
     if existing:
-        say(f"  既存のデータがあります（{', '.join(path.name for path in existing)}）。退避してから置き換えます。")
+        # 確認の前に表示するため、置き換えが決まったように読めない書き方にする
+        say(f"  既存のデータがあります（{', '.join(path.name for path in existing)}）。")
+        say("  置き換える場合は、既存のデータを before-restore-<日時> フォルダに退避します。")
 
     _report_music_roots(prepared.database)
 
